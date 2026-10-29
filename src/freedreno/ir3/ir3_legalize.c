@@ -2536,6 +2536,7 @@ ir3_legalize(struct ir3 *ir, struct ir3_shader_variant *so, int *max_bary,
    bool gpr_in_preamble = false;
    bool pred_in_preamble = false;
    bool relative_in_preamble = false;
+   bool branch_in_preamble = false;
    bool in_preamble = start_block != ir3_start_block(ir);
    bool has_preamble = start_block != ir3_start_block(ir);
 
@@ -2582,6 +2583,26 @@ ir3_legalize(struct ir3 *ir, struct ir3_shader_variant *so, int *max_bary,
              !(instr->dsts[0]->flags & IR3_REG_UNIFORM)) {
             pred_in_preamble = true;
          }
+
+         /* Only conditional branches indicate control flow in the preamble.
+          * The preamble itself always has an unconditional jump at the end of
+          * its empty else block, it's removed later by opt_jump.
+          */
+         if (in_preamble) {
+            switch (instr->opc) {
+            case OPC_BR:
+            case OPC_BRAO:
+            case OPC_BRAA:
+            case OPC_BRAC:
+            case OPC_BANY:
+            case OPC_BALL:
+            case OPC_BRAX:
+               branch_in_preamble = true;
+               break;
+            default:
+               break;
+            }
+         }
       }
    }
 
@@ -2589,6 +2610,10 @@ ir3_legalize(struct ir3 *ir, struct ir3_shader_variant *so, int *max_bary,
       !pred_in_preamble &&
       ir->compiler->info->props.has_early_preamble &&
       !(ir3_shader_debug & IR3_DBG_NOEARLYPREAMBLE);
+
+   if (branch_in_preamble && so->early_preamble &&
+       IR3_QUIRK(ir->compiler, QCTDD07073560_no_ep_branch))
+      so->early_preamble = false;
 
    if (relative_in_preamble && so->early_preamble &&
        IR3_QUIRK(ctx->compiler, QCTDD10789828_no_a0_ep))

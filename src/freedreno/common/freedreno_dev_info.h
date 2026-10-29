@@ -679,6 +679,10 @@ struct fd_dev_info {
        * of dst_type
        */
       bool QCTDD06363318_movs_half : 1;
+      /* Control flow in the early preamble may cause corruptions, e.g. with
+       * several back to back draws using the same VS.
+       */
+      bool QCTDD07073560_no_ep_branch : 1;
       /* alias.tex gives wrong results when a tex instruction has a half and
        * a full alias register with the same number, e.g. hr40.x and r40.x.
        */
