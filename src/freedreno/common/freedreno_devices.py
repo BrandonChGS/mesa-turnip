@@ -834,6 +834,7 @@ a7xx_gen1 = GPUProps(
         enable_tp_ubwc_flag_hint = True,
         reading_shading_rate_requires_smask_quirk = True,
         non_fs_descriptor_prefetch_quirk = True,
+        alias_tex_no_gpr_reuse_quirk = True,
         QCTDD07073560 = True,
         QCTDD07824087 = True,
         QCTDD08049535 = True,

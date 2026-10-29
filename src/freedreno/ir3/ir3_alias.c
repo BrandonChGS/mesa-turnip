@@ -395,8 +395,13 @@ alloc_alias(struct alias_table_state *state, struct ir3_instruction *instr,
     */
    unsigned best_reg = INVALID_REG;
    unsigned best_num_reused = 0;
+   bool can_reuse =
+      !instr->block->shader->compiler->info->props.alias_tex_no_gpr_reuse_quirk;
 
    foreach_src_in_alias_group_n (alias, alias_n, instr, first_src_n) {
+      if (!can_reuse)
+         break;
+
       if (used_regs[alias_n] == INVALID_REG) {
          /* No (free) GPR is used by this alias. */
          continue;

@@ -591,6 +591,13 @@ struct fd_dev_info {
        */
       bool non_fs_descriptor_prefetch_quirk;
 
+      /* On a7xx gen1 alias.tex gives wrong results when the alias registers
+       * are GPRs that the shader also uses, as happens when an alias group
+       * reuses the GPRs of some of its sources. The blob only uses r40+ for
+       * alias registers there.
+       */
+      bool alias_tex_no_gpr_reuse_quirk;
+
       /* Whether SUBPASS_FENCE can be used as a lighter-weight GMEM-only
        * UCHE invalidate and slice-local wait for by-region barriers.
        */
