@@ -585,6 +585,12 @@ struct fd_dev_info {
        */
       bool has_fsr_attachment_tile_mode;
 
+      /* On a7xx gen1 a dummy prefetch sam in a non-fragment shader preamble
+       * may cause GPU faults. The blob doesn't emit any descriptor prefetches
+       * outside of FS.
+       */
+      bool non_fs_descriptor_prefetch_quirk;
+
       /* Whether SUBPASS_FENCE can be used as a lighter-weight GMEM-only
        * UCHE invalidate and slice-local wait for by-region barriers.
        */

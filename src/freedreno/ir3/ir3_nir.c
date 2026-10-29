@@ -1833,6 +1833,8 @@ ir3_nir_lower_variant(struct ir3_shader_variant *so,
    progress |= OPT(s, ir3_nir_lower_ubo_loads, so);
 
    if (so->compiler->gen >= 7 &&
+       (s->info.stage == MESA_SHADER_FRAGMENT ||
+        !so->compiler->info->props.non_fs_descriptor_prefetch_quirk) &&
        !(ir3_shader_debug & (IR3_DBG_NOPREAMBLE | IR3_DBG_NODESCPREFETCH)))
       progress |= OPT(s, ir3_nir_opt_prefetch_descriptors, so);
 
