@@ -33,6 +33,7 @@ tu_bo_suballocator_init(struct tu_suballocator *suballoc,
 {
    suballoc->dev = dev;
    suballoc->default_size = default_size;
+   suballoc->max_size = default_size;
    suballoc->flags = flags;
    suballoc->bo = NULL;
    suballoc->cached_bo = NULL;
@@ -66,6 +67,14 @@ tu_suballoc_bo_alloc(struct tu_suballoc_bo *suballoc_bo,
       } else {
          tu_bo_finish(suballoc->dev, bo);
          suballoc->bo = NULL;
+
+         /* A full chunk means the working set does not fit in one; double
+          * the next chunk (up to max_size) so a large pipeline cache does not
+          * cost one BO and one VMA per default_size bytes.
+          */
+         if (suballoc->default_size < suballoc->max_size)
+            suballoc->default_size =
+               MIN2(suballoc->default_size * 2u, suballoc->max_size);
       }
    }
 

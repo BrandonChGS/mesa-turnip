@@ -3376,7 +3376,7 @@ tu_upload_shader(struct tu_device *dev,
    }
 
    mtx_lock(&dev->pipeline_mutex);
-   VkResult result = tu_suballoc_bo_alloc(&shader->bo, &dev->pipeline_suballoc,
+   VkResult result = tu_suballoc_bo_alloc(&shader->bo, &dev->shader_suballoc,
                                           size * 4, 128);
    mtx_unlock(&dev->pipeline_mutex);
 
@@ -3415,7 +3415,7 @@ tu_upload_shader(struct tu_device *dev,
    result = tu_setup_pvtmem(dev, shader, &pvtmem_config, pvtmem_size, per_wave);
    if (result != VK_SUCCESS) {
       mtx_lock(&dev->pipeline_mutex);
-      tu_suballoc_bo_free(&dev->pipeline_suballoc, &shader->bo);
+      tu_suballoc_bo_free(&dev->shader_suballoc, &shader->bo);
       mtx_unlock(&dev->pipeline_mutex);
       return result;
    }
@@ -4468,7 +4468,7 @@ tu_empty_shader_create(struct tu_device *dev,
       return VK_ERROR_OUT_OF_HOST_MEMORY;
 
    mtx_lock(&dev->pipeline_mutex);
-   VkResult result = tu_suballoc_bo_alloc(&shader->bo, &dev->pipeline_suballoc,
+   VkResult result = tu_suballoc_bo_alloc(&shader->bo, &dev->shader_suballoc,
                                           32 * 4, 128);
    mtx_unlock(&dev->pipeline_mutex);
 
@@ -4618,7 +4618,7 @@ tu_shader_destroy(struct tu_device *dev,
    TU_RMV(resource_destroy, dev, &shader->bo);
 
    mtx_lock(&dev->pipeline_mutex);
-   tu_suballoc_bo_free(&dev->pipeline_suballoc, &shader->bo);
+   tu_suballoc_bo_free(&dev->shader_suballoc, &shader->bo);
    mtx_unlock(&dev->pipeline_mutex);
 
    if (shader->pvtmem_bo)

@@ -394,6 +394,11 @@ struct tu_device
    struct tu_suballocator pipeline_suballoc;
    mtx_t pipeline_mutex;
 
+   /* Read-only shader state, same flags as pipeline_suballoc, also
+    * synchronized by pipeline_mutex.
+    */
+   struct tu_suballocator shader_suballoc;
+
    /* KGSL requires a small chunk of GPU mem to retrieve raw GPU time on
     * each submission.
     */

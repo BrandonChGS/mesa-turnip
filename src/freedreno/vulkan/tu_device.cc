@@ -3193,6 +3193,8 @@ tu_device_destroy_mutexes(struct tu_device *device)
    }
 }
 
+#define TU_SUBALLOC_MAX_SIZE (4 * 1024 * 1024)
+
 VKAPI_ATTR VkResult VKAPI_CALL
 tu_CreateDevice(VkPhysicalDevice physicalDevice,
                 const VkDeviceCreateInfo *pCreateInfo,
@@ -3448,12 +3450,25 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
    if (device->vk.enabled_features.customBorderColors)
       global_size += TU_BORDER_COLOR_COUNT * sizeof(struct bcolor_entry);
 
+   /* Pipeline and shader state get separate suballocators (256 KiB and
+    * 128 KiB start sizes), and both double their chunk on each fill up to
+    * TU_SUBALLOC_MAX_SIZE: every chunk is one BO and one VMA, and a large
+    * shader precache otherwise runs into vm.max_map_count.
+    */
    tu_bo_suballocator_init(
-      &device->pipeline_suballoc, device, 128 * 1024,
+      &device->pipeline_suballoc, device, 256 * 1024,
       static_cast<enum tu_bo_alloc_flags>(TU_BO_ALLOC_GPU_READ_ONLY |
                                           TU_BO_ALLOC_ALLOW_DUMP |
                                           TU_BO_ALLOC_INTERNAL_RESOURCE),
       "pipeline_suballoc");
+   device->pipeline_suballoc.max_size = TU_SUBALLOC_MAX_SIZE;
+   tu_bo_suballocator_init(
+      &device->shader_suballoc, device, 128 * 1024,
+      static_cast<enum tu_bo_alloc_flags>(TU_BO_ALLOC_GPU_READ_ONLY |
+                                          TU_BO_ALLOC_ALLOW_DUMP |
+                                          TU_BO_ALLOC_INTERNAL_RESOURCE),
+      "shader_suballoc");
+   device->shader_suballoc.max_size = TU_SUBALLOC_MAX_SIZE;
    if (is_kgsl(physical_device->instance)) {
       tu_bo_suballocator_init(&device->kgsl_profiling_suballoc, device,
                               128 * 1024, TU_BO_ALLOC_INTERNAL_RESOURCE,
@@ -3789,6 +3804,7 @@ tu_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
    fd_perfcntr_state_free(device->perfcntrs);
 
    tu_bo_suballocator_finish(&device->pipeline_suballoc);
+   tu_bo_suballocator_finish(&device->shader_suballoc);
    tu_bo_suballocator_finish(&device->kgsl_profiling_suballoc);
    tu_bo_suballocator_finish(&device->event_suballoc);
    tu_bo_suballocator_finish(&device->vis_stream_suballocator);

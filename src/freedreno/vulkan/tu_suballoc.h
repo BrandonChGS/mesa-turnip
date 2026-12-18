@@ -20,6 +20,10 @@ struct tu_suballocator
    struct tu_device *dev;
 
    uint32_t default_size;
+
+   /* Upper bound for chunk growth; equal to default_size disables it. */
+   uint32_t max_size;
+
    enum tu_bo_alloc_flags flags;
 
    /** Current BO we're suballocating out of. */
