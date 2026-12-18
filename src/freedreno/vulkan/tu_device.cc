@@ -436,7 +436,10 @@ get_device_extensions(const struct tu_physical_device *device,
       .EXT_depth_clamp_zero_one = true,
       .EXT_depth_clip_control = true,
       .EXT_depth_clip_enable = true,
-      .EXT_depth_range_unrestricted = true,
+      /* Not honored yet: the 3D clear path programs a [0, 1] ZCLAMP and
+       * tu_pack_float32_for_d32() drops negative depth values.
+       */
+      .EXT_depth_range_unrestricted = false,
       .EXT_descriptor_buffer = true,
       .EXT_descriptor_indexing = true,
       .EXT_device_address_binding_report = true,
