@@ -1077,7 +1077,12 @@ tu6_emit_mrt(struct tu_cmd_buffer *cmd,
    crb.add(A6XX_RB_SRGB_CNTL(.dword = subpass->srgb_cntl));
    crb.add(A6XX_SP_SRGB_CNTL(.dword = subpass->srgb_cntl));
    unsigned layers = MAX2(fb->layers, util_logbase2(subpass->multiview_mask) + 1);
-   crb.add(GRAS_CL_ARRAY_SIZE(CHIP, layers));
+   /* Native mesh draws clamp the layer to this register, so they need the
+    * layer count; everything else keeps the layer count minus one.
+    */
+   const bool native_mesh = cmd->device->physical_device->mesh_shader_mode ==
+                            TU_MESH_SHADER_NATIVE;
+   crb.add(GRAS_CL_ARRAY_SIZE(CHIP, native_mesh ? layers : layers - 1));
 }
 
 struct tu_bin_size_params {
