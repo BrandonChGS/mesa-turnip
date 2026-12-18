@@ -3875,6 +3875,8 @@ tu_shader_create(struct tu_device *dev,
             key->read_only_input_attachments, key->dynamic_renderpass,
             &const_allocs);
 
+   nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
+
    struct ir3_shader_nir_options nir_options;
    init_ir3_nir_options(&nir_options, key);
 
