@@ -1436,7 +1436,7 @@ kgsl_syncobj_wait_any(struct tu_device* device, struct kgsl_syncobj **syncobjs, 
          struct pollfd *poll_fd = static_cast<struct pollfd *>(u_vector_add(&poll_fds));
          poll_fd->fd = timestamp_to_fd(sync->queue, sync->timestamp);
          if (poll_fd->fd < 0) {
-            result = vk_device_set_lost(&device->vk, "KGSL wait-any fence creation failed");
+            result = kgsl_sync_error(device, "timestamp fence creation", errno);
             goto finish;
          }
          owned_fds++;
@@ -1456,7 +1456,7 @@ kgsl_syncobj_wait_any(struct tu_device* device, struct kgsl_syncobj **syncobjs, 
          struct pollfd *poll_fd = static_cast<struct pollfd *>(u_vector_add(&poll_fds));
          poll_fd->fd = timestamp_to_fd(queue, lowest_timestamp);
          if (poll_fd->fd < 0) {
-            result = vk_device_set_lost(&device->vk, "KGSL wait-any fence creation failed");
+            result = kgsl_sync_error(device, "timestamp fence creation", errno);
             goto finish;
          }
          owned_fds++;
@@ -1479,13 +1479,13 @@ kgsl_syncobj_wait_any(struct tu_device* device, struct kgsl_syncobj **syncobjs, 
 
       struct pollfd *fds = static_cast<struct pollfd *>(poll_fds.data);
       uint32_t fds_count = u_vector_length(&poll_fds);
-      bool fence_error = false;
       do {
          ret = poll(fds, fds_count, get_relative_ms(abs_timeout_ns));
          if (ret > 0) {
             for (i = 0; i < fds_count; i++) {
-               if (fds[i].revents & (POLLERR | POLLHUP | POLLNVAL)) {
-                  fence_error = true;
+               if (fds[i].revents & (POLLERR | POLLNVAL)) {
+                  errno = EINVAL;
+                  ret = -1;
                   break;
                }
             }
@@ -1497,15 +1497,13 @@ kgsl_syncobj_wait_any(struct tu_device* device, struct kgsl_syncobj **syncobjs, 
       } while (ret == -1 && (errno == EINTR || errno == EAGAIN));
 
       const int error = errno;
-      if (fence_error) {
-         result = vk_device_set_lost(&device->vk, "KGSL wait-any fence poll failed");
-      } else if (ret > 0) {
+      if (ret > 0) {
          result = VK_SUCCESS;
       } else if (ret == 0) {
          result = VK_TIMEOUT;
       } else {
-         result = vk_device_set_lost(&device->vk, "KGSL wait-any poll failed: %s",
-                                     strerror(error));
+         result =
+            vk_errorf(device, VK_ERROR_UNKNOWN, "KGSL sync FD poll failed: errno %d (%s)", error, strerror(error));
       }
    }
 
