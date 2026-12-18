@@ -1285,10 +1285,12 @@ build_clear_fs_shader(unsigned mrts)
 }
 
 /* vkCmdCopyMemoryToImageIndirectKHR: each draw copies one layer of one
- * VkCopyMemoryToImageIndirectCommandKHR, read from GPU memory.
+ * VkCopyMemoryToImageIndirectCommandKHR, read from GPU memory. A 3D image
+ * gets one draw per depth slice of the mip level, and draws for slices
+ * outside the command's range are empty.
  *
  * VS and FS constants:
- *   c0 = { command address lo, hi, layer, 0 }
+ *   c0 = { command address lo, hi, layer or depth slice, 3D image }
  *   c1 = { block width, block height, block size in bytes, decode kind }
  * FS only:
  *   c2 = { byte count, srgb, D24S8 stencil, 0 }
@@ -1318,7 +1320,9 @@ enum tu_cmi_channel_code {
 #define TU_CMI_CMD_SRC_OFFSET 0
 #define TU_CMI_CMD_ROW_LENGTH_OFFSET 8
 #define TU_CMI_CMD_IMAGE_OFFSET_OFFSET 32
+#define TU_CMI_CMD_IMAGE_OFFSET_Z_OFFSET 40
 #define TU_CMI_CMD_IMAGE_EXTENT_OFFSET 44
+#define TU_CMI_CMD_IMAGE_DEPTH_OFFSET 52
 
 static nir_def *
 cmi_command_address(nir_builder *b)
@@ -1327,10 +1331,28 @@ cmi_command_address(nir_builder *b)
 }
 
 static nir_def *
-cmi_load_command(nir_builder *b, nir_def *cmd, unsigned offset)
+cmi_load_command(nir_builder *b, nir_def *cmd, unsigned offset,
+                 unsigned num_components = 2)
 {
-   return nir_load_global(b, 2, 32, nir_iadd_imm(b, cmd, offset),
+   return nir_load_global(b, num_components, 32, nir_iadd_imm(b, cmd, offset),
                           .align_mul = 4);
+}
+
+static nir_def *
+cmi_is_3d(nir_builder *b)
+{
+   return nir_ine_imm(b, load_const(b, 3, 1), 0);
+}
+
+/* The array layer, or for a 3D image the depth slice relative to the
+ * command's imageOffset.z.
+ */
+static nir_def *
+cmi_layer(nir_builder *b, nir_def *cmd)
+{
+   nir_def *layer = load_const(b, 2, 1);
+   nir_def *z = cmi_load_command(b, cmd, TU_CMI_CMD_IMAGE_OFFSET_Z_OFFSET, 1);
+   return nir_bcsel(b, cmi_is_3d(b), nir_isub(b, layer, z), layer);
 }
 
 static nir_shader *
@@ -1356,6 +1378,10 @@ build_copy_memory_indirect_vs_shader(void)
    nir_def *start = nir_udiv(b, offset, block);
    nir_def *size = nir_udiv(b, nir_iadd(b, extent, nir_iadd_imm(b, block, -1)),
                             block);
+
+   nir_def *depth = cmi_load_command(b, cmd, TU_CMI_CMD_IMAGE_DEPTH_OFFSET, 1);
+   nir_def *outside = nir_iand(b, cmi_is_3d(b), nir_uge(b, cmi_layer(b, cmd), depth));
+   size = nir_bcsel(b, outside, nir_imm_ivec2(b, 0, 0), size);
 
    nir_def *vertex1 = nir_i2b(b, nir_load_vertex_id(b));
    nir_def *pos = nir_bcsel(b, vertex1, nir_iadd(b, start, size), start);
@@ -1469,7 +1495,7 @@ build_copy_memory_indirect_fs_shader(bool uint)
       nir_local_variable_create(b->impl, glsl_uvec4_type(), "color");
 
    nir_def *cmd = cmi_command_address(b);
-   nir_def *layer = load_const(b, 2, 1);
+   nir_def *layer = cmi_layer(b, cmd);
    nir_def *block = load_const(b, 4, 2);
    nir_def *block_size = load_const(b, 6, 1);
    nir_def *kind = load_const(b, 7, 1);
@@ -3968,7 +3994,13 @@ tu_CmdCopyMemoryToImageIndirectKHR(
       const struct tu_cmi_format_info fmt_info =
          tu_cmi_get_format_info(src_format, dst_format, subres->aspectMask);
 
-      uint32_t layers = vk_image_subresource_layer_count(&dst_image->vk, subres);
+      /* The command's z range is only known on the GPU, so a 3D image gets a
+       * draw for every depth slice of the mip level.
+       */
+      const bool is_3d = dst_image->vk.image_type == VK_IMAGE_TYPE_3D;
+      uint32_t layers = is_3d ?
+         u_minify(dst_image->vk.extent.depth, subres->mipLevel) :
+         vk_image_subresource_layer_count(&dst_image->vk, subres);
       uint64_t cmd_va = info->copyAddressRange.address +
                         i * info->copyAddressRange.stride;
 
@@ -3986,7 +4018,7 @@ tu_CmdCopyMemoryToImageIndirectKHR(
             (uint32_t) cmd_va,
             (uint32_t) (cmd_va >> 32),
             layer,
-            0,
+            is_3d,
             util_format_get_blockwidth(src_format),
             util_format_get_blockheight(src_format),
             util_format_get_blocksize(src_format),
