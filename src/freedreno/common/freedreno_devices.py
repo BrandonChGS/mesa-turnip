@@ -1475,6 +1475,7 @@ a8xx_base_raw_magic_regs = [
         [A6XXRegs.REG_A6XX_RB_UNKNOWN_881D,   0x00000000],
         [A6XXRegs.REG_A6XX_RB_UNKNOWN_881E,   0x00000000],
         [A6XXRegs.REG_A7XX_RB_LRZ_CNTL2,      0x00000000],
+        [A6XXRegs.REG_A8XX_RB_RESOLVE_CR_CNTL, 0x00000001],
         [A6XXRegs.REG_A8XX_RB_RESOLVE_CNTL_5, 0x00000001],
 
         [A6XXRegs.REG_A7XX_SP_UNKNOWN_AB01,   0x00000000],
@@ -1774,12 +1775,10 @@ add_gpus([
     ))
 
 # Adreno 850 is the 840 configuration with a different PC_UNKNOWN_980B
-# value and RB_RESOLVE_CR_CNTL set.
+# value.
 a850_raw_magic_regs = [
         [r[0], 0x00c00280] if r[0] == A6XXRegs.REG_A8XX_PC_UNKNOWN_980B else r
         for r in a8xx_base_raw_magic_regs
-    ] + [
-        [A6XXRegs.REG_A8XX_RB_RESOLVE_CR_CNTL, 0x00000001],
     ]
 
 add_gpus([
