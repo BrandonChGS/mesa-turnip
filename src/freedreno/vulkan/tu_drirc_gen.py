@@ -143,6 +143,9 @@ def declare_options():
         B("tu_rgb32_sampled", False,
           "Allow sampling, linear filtering and transfers of R32G32B32_SFLOAT images",
           c_name="rgb32_sampled"),
+        B("tu_shuffle_uniform_probe", False,
+          "Check divergent subgroup shuffle indices for a uniform value at run time and broadcast when they are",
+          c_name="shuffle_uniform_probe"),
 
         B("tu_enable_texel_buffer_emulation", False,
           "Emulate texel buffers to allow a higher limit for elements that is in line with what some D3D12 games expect",

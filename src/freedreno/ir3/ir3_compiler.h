@@ -59,6 +59,11 @@ struct ir3_compiler_options {
 
    /* If draw_id should be lowered in nir */
    bool lower_draw_id;
+
+   /* Check divergent shuffle indices for a uniform value at run time and
+    * broadcast with movs when they are.
+    */
+   bool shuffle_uniform_probe;
 };
 
 struct ir3_compiler {

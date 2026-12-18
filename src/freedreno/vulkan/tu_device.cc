@@ -110,6 +110,8 @@ tu_physical_device_compiler_options_init(struct tu_physical_device *device,
     */
    device->compiler_options.no_multi_pos = TU_DEBUG(NOMULTIPOS);
    device->compiler_options.compute_round_robin = TU_DEBUG(COMPUTE_ROUND_ROBIN);
+   device->compiler_options.shuffle_uniform_probe =
+      instance->drirc.misc.shuffle_uniform_probe;
 }
 
 static int
@@ -3378,6 +3380,8 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
          .shared_push_consts = !TU_DEBUG(PUSH_CONSTS_PER_STAGE),
          .uche_trap_base = physical_device->uche_trap_base,
          .lower_draw_id = physical_device->info->chip >= A8XX,
+         .shuffle_uniform_probe =
+            physical_device->compiler_options.shuffle_uniform_probe,
       };
       device->compiler = ir3_compiler_create(
          NULL, &physical_device->dev_id, physical_device->info, &ir3_options);

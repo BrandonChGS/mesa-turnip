@@ -860,6 +860,7 @@ lower_shuffle(nir_builder *b, nir_instr *instr, void *data)
    }
 
    if (intrin->intrinsic == nir_intrinsic_shuffle &&
+       shader->compiler->options.shuffle_uniform_probe &&
        shader->compiler->info->props.has_movs && val->bit_size <= 32) {
       /* shuffle(val, x) with the same x in every lane is a broadcast. Its
        * relative index differs in every lane, so the waterfall below would
