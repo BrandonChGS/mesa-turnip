@@ -155,6 +155,11 @@ if freedreno_kmds.contains('virtio')
   tu_deps += dep_libdrm
 endif
 
+tu_version_tag = get_option('tu-version-tag')
+if tu_version_tag != ''
+  tu_flags += '-DTU_VERSION_TAG="' + tu_version_tag + '"'
+endif
+
 tu_build_id = get_option('tu-build-id')
 if tu_build_id != ''
   tu_flags += '-DTU_BUILD_ID_OVERRIDE="' + tu_build_id + '"'

@@ -77,7 +77,11 @@ fetch_mesa() {
     fi
     MESA_COMMIT="$(git -C "$MESA_DIR" rev-parse --short=10 HEAD)"
     MESA_VERSION="$(tr -d '[:space:]' < "$MESA_DIR/VERSION")"
-    log "Mesa $MESA_VERSION ($MESA_COMMIT)"
+    local sha
+    sha="$(git -C "$MESA_DIR" rev-parse HEAD)"
+    [ -n "${MESA_SRC:-}" ] && sha="${SOURCE_SHA:-$sha}"
+    TU_VERSION_TAG="${TU_VERSION_TAG:-gn-${sha:0:10}}"
+    log "Mesa $MESA_VERSION ($MESA_COMMIT), driverInfo tag $TU_VERSION_TAG"
 }
 
 apply_patches() {
@@ -166,6 +170,9 @@ NATIVE
 
 build_mesa() {
     INSTALL_DIR="$WORKDIR/install"
+    local version_tag_arg=()
+    grep -q "'tu-version-tag'" "$MESA_DIR/meson.options" 2>/dev/null &&
+        version_tag_arg=("-Dtu-version-tag=$TU_VERSION_TAG")
     rm -rf "$MESA_DIR/build" "$INSTALL_DIR"
     cd "$MESA_DIR"
     meson setup build \
@@ -183,7 +190,8 @@ build_mesa() {
         -Dvulkan-beta=true \
         -Dfreedreno-kmds=kgsl \
         -Degl=disabled \
-        -Dandroid-libbacktrace=disabled
+        -Dandroid-libbacktrace=disabled \
+        ${version_tag_arg[@]+"${version_tag_arg[@]}"}
     ninja -C build
     ninja -C build install
     cd - >/dev/null
@@ -199,7 +207,7 @@ package_zip() {
     META_NAME="$VARIANT_NAME" \
     META_DESC="Turnip from $MESA_REPO @ $MESA_REF ($MESA_COMMIT), $PATCH_COUNT patch(es), NDK $NDK_VERSION" \
     META_PKG="$PACKAGE_VERSION" \
-    META_DRV="Mesa $MESA_VERSION-$MESA_COMMIT" \
+    META_DRV="Mesa $MESA_VERSION $TU_VERSION_TAG" \
     python3 - "$stage/meta.json" <<'PY'
 import json, os, sys
 meta = {

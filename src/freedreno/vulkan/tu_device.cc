@@ -1163,10 +1163,18 @@ tu_get_physical_device_properties_1_2(struct tu_physical_device *pdevice,
    p->driverID = VK_DRIVER_ID_MESA_TURNIP;
    memset(p->driverName, 0, sizeof(p->driverName));
    snprintf(p->driverName, VK_MAX_DRIVER_NAME_SIZE,
-            "turnip Mesa driver");
+            "turnip Mesa driver"
+#ifdef TU_VERSION_TAG
+            " " TU_VERSION_TAG
+#endif
+            );
    memset(p->driverInfo, 0, sizeof(p->driverInfo));
    snprintf(p->driverInfo, VK_MAX_DRIVER_INFO_SIZE,
-            "Mesa " PACKAGE_VERSION MESA_GIT_SHA1);
+            "Mesa " PACKAGE_VERSION MESA_GIT_SHA1
+#ifdef TU_VERSION_TAG
+            " " TU_VERSION_TAG
+#endif
+            );
    p->conformanceVersion = (VkConformanceVersion) {
       .major = 1,
       .minor = 4,
@@ -2282,6 +2290,10 @@ tu_CreateInstance(const VkInstanceCreateInfo *pCreateInfo,
    instance->instance_idx = p_atomic_fetch_add(&instance_count, 1);
    if (TU_DEBUG(STARTUP))
       mesa_logi("Created an instance");
+#ifdef TU_VERSION_TAG
+   if (instance->instance_idx == 0)
+      mesa_logi("turnip " PACKAGE_VERSION MESA_GIT_SHA1 " " TU_VERSION_TAG);
+#endif
 
    VG(VALGRIND_CREATE_MEMPOOL(instance, 0, false));
 

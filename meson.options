@@ -803,6 +803,13 @@ option(
 )
 
 option(
+  'tu-version-tag',
+  type : 'string',
+  value : '',
+  description : 'Text appended to the Turnip driverInfo string, used to tell builds apart.'
+)
+
+option(
   'nvk-build-id',
   type : 'string',
   value : '',

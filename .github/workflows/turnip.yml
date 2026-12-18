@@ -93,6 +93,7 @@ jobs:
         id: build
         env:
           PACKAGE_VERSION: ${{ github.run_number }}
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           WORKDIR: ${{ runner.temp }}/work
           OUT_DIR: ${{ runner.temp }}/out
         run: ./ci/build.sh
