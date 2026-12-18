@@ -1635,6 +1635,7 @@ add_gpus([
         [a7xx_base, a7xx_gen3, a8xx_base, a8xx_gen2, a8xx_vpc_cache_med,
          GPUProps(
             shading_rate_matches_vk = True,  # TODO confirm this
+            disable_gmem = True,
          )],
         gmem_size = 2432 * 1024,
         num_ccu = 4,

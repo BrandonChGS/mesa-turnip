@@ -643,6 +643,9 @@ struct fd_dev_info {
        */
       bool has_cat4_rpt_quirk;
 
+      /* GMEM rendering does not work; every render pass uses sysmem. */
+      bool disable_gmem;
+
       /* The VS reads gl_DrawID, gl_BaseVertex and gl_BaseInstance from
        * sysval registers filled in by CP_DRAW_INDIRECT_MULTI (see
        * VFD_CNTL_DRAW_PARAMS) instead of from driver params, and direct
