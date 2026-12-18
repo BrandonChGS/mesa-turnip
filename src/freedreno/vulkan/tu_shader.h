@@ -170,6 +170,7 @@ struct tu_shader
          bool uses_interlock;
 
          uint16_t dynamic_input_attachments_used;
+         bool reads_input_attachments;
 
          struct {
             uint32_t status;

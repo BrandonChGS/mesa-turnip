@@ -128,6 +128,7 @@ static const nir_shader_compiler_options ir3_base_options = {
    .lower_fmod = true,
    .lower_fdiv = true,
    .lower_isign = true,
+   .lower_find_lsb = true,
    .lower_ifind_msb = true,
    .lower_ufind_msb = true,
    .lower_mul_high = true,
@@ -435,6 +436,9 @@ ir3_compiler_create(struct fd_device *dev, const struct fd_dev_id *dev_id,
       /* a2xx compiler doesn't handle indirect: */
       compiler->nir_options.force_indirect_unrolling = nir_var_all;
    }
+
+   if (dev_info->props.has_mad32_bf16)
+      compiler->nir_options.has_bffmad_mixed_ir3 = true;
 
    if (compiler->gen >= 5) {
       /* keep in sync with vk_properties */

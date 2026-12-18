@@ -2763,36 +2763,13 @@ dump_mesh_shader_descriptor(const uint32_t *dwords, int level)
          ib--;
       }
    }
-
-   uint64_t task_cs_obj_start =
-      get_qword(dwords, rnndec_decodereg(rnn->vc, domain,
-               "TASK_CS_OBJ_START"));
-   if (task_cs_obj_start) {
-      disasm_gpuaddr("SP_CS_OBJ_START", task_cs_obj_start, level);
-   }
-
-   uint64_t mesh_cs_obj_start =
-      get_qword(dwords, rnndec_decodereg(rnn->vc, domain,
-               "MESH_CS_OBJ_START"));
-   if (mesh_cs_obj_start) {
-      printf("%smesh shader:\n", levels[level]);
-      disasm_gpuaddr("SP_CS_OBJ_START", mesh_cs_obj_start, level);
-   }
-
-   uint64_t sp_ps_obj_start =
-      get_qword(dwords, rnndec_decodereg(rnn->vc, domain,
-               "SP_PS_OBJ_START"));
-   if (sp_ps_obj_start) {
-      printf("%sfragment shader:\n", levels[level]);
-      disasm_gpuaddr("SP_PS_OBJ_START", sp_ps_obj_start, level);
-   }
 }
 
 static void
-cp_aqe_command(const uint32_t *dwords, uint32_t sizedwords, int level)
+cp_send_me_to_aqe(const uint32_t *dwords, uint32_t sizedwords, int level)
 {
-   struct rnndomain *domain = rnn_finddomain(rnn->db, "CP_AQE_COMMAND");
-
+   struct rnndomain *domain = rnn_finddomain(rnn->db, "CP_SEND_ME_TO_AQE");
+   
    uint32_t ib_addrs_dword = rnndec_decodereg(rnn->vc, domain, "SHADER_IB_ADDRS");
    uint32_t ib_sizes_dword = rnndec_decodereg(rnn->vc, domain, "SHADER_IB_LENGTHS");
    uint32_t slot_count_dword = rnndec_decodereg(rnn->vc, domain, "SLOT_COUNT");
@@ -2893,7 +2870,7 @@ cp_aqe_command(const uint32_t *dwords, uint32_t sizedwords, int level)
    }
 
    /* Decoding IBs may have reset this. */
-   current_pkt = "CP_AQE_COMMAND";
+   current_pkt = "CP_SEND_ME_TO_AQE";
 
    dump_bindless_descriptors(true, level);
    dump_register_summary(level, "draw");
@@ -2962,7 +2939,7 @@ parse_cp_indirect(const uint32_t *dwords, uint32_t sizedwords, uint64_t *ibaddr,
       /* a5xx+.. high 32b of gpu addr, then size: */
       *ibaddr = dwords[0];
       *ibaddr |= ((uint64_t)dwords[1]) << 32;
-      *ibsize = dwords[2];
+      *ibsize = dwords[2] & 0xfffff;
 
       return dwords + 3;
    } else {
@@ -3644,7 +3621,7 @@ static const struct type3_op {
    CP(DRAW_INDIRECT, cp_draw_indirect, {.load_all_groups = true}),
    CP(DRAW_INDX_INDIRECT, cp_draw_indx_indirect, {.load_all_groups = true}),
    CP(DRAW_INDIRECT_MULTI, cp_draw_indirect_multi, {.load_all_groups = true}),
-   CP(AQE_COMMAND, cp_aqe_command, {.load_all_groups = true}),
+   CP(SEND_ME_TO_AQE, cp_send_me_to_aqe, {.load_all_groups = true}),
    CP(SKIP_IB2_ENABLE_GLOBAL, cp_skip_ib2_enable_global),
    CP(SKIP_IB2_ENABLE_LOCAL, cp_skip_ib2_enable_local),
 

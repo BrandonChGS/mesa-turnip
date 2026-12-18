@@ -394,6 +394,22 @@ emit_shader_iova_reg_bunch(struct replay_context *ctx, struct cmdstream *cs,
    pkt_qw(cs, ib_addrs->iova);                                                 \
    pkt_qw(cs, ib_sizes->iova);
 
+#define begin_mesh_shader_desc()                                               \
+   struct cmdstream *prev_cs = cs;                                             \
+   struct cmdstream *cs = cs_alloc(&ctx, 1024);
+
+#define end_mesh_shader_desc()                                                 \
+   pkt_qw(prev_cs, cs->iova);                                                  \
+
+#define begin_mesh_ib()                                                        \
+   struct cmdstream *prev_cs = cs;                                             \
+   struct cmdstream *cs = cs_alloc(&ctx, 1024 * 1024);                         \
+
+#define end_mesh_ib()                                                          \
+   uint64_t ibcs_size = cs->cur;                                               \
+   pkt_qw(prev_cs, cs->iova);                                                  \
+   pkt(prev_cs, ibcs_size);
+
 UNUSED static void
 gpu_print(struct replay_context *ctx, struct cmdstream *_cs, uint64_t iova,
           uint32_t dwords)

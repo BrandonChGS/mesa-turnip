@@ -667,7 +667,7 @@ xsi:schemaLocation="https://gitlab.freedesktop.org/freedreno/ rules-fd.xsd">
 	<value name="CP_FIXED_STRIDE_DRAW_TABLE" value="0x7f" variants="A7XX-"/>
 
 	<doc>The contents of the packet are sent to AQE</doc>
-	<value name="CP_AQE_COMMAND" value="0x7a" variants="A7XX-"/>
+	<value name="CP_SEND_ME_TO_AQE" value="0x7a" variants="A7XX-"/>
 
 	<doc>Reset various on-chip state used for synchronization</doc>
 	<value name="CP_RESET_CONTEXT_STATE" value="0x1f" variants="A7XX-"/>
@@ -678,6 +678,9 @@ xsi:schemaLocation="https://gitlab.freedesktop.org/freedreno/ rules-fd.xsd">
 	<value name="CP_SCOPE_CNTL" value="0x6c" variants="A7XX-"/>
 
 	<value name="CP_SKIP_IB_MODE" value="0x27" variants="A7XX-"/>
+
+	<doc>Internal packet sent from AQE to set mesh visibility buffer</doc>
+	<value name="CP_SET_MVIZ_DATA" value="0x7c" variants="A7XX-"/>
 
 	<value name="CP_MEMORY_MAP_UPDATE" value="0x58" variants="A8XX-"/>
 
@@ -1036,6 +1039,7 @@ opcode: CP_LOAD_STATE4 (30) (4 dwords)
 		-->
 		<value name="INDIRECT_OP_MULTI" value="0x9"/>
 		<value name="INDIRECT_OP_MULTI_INDEXED" value="0xa"/>
+		<value name="INDIRECT_OP_MESH" value="0x8"/> <!-- sent by AQE for mesh shading -->
 	</enum>
 	<reg32 offset="0" name="0" type="vgt_draw_initiator_a4xx"/>
 	<reg32 offset="1" name="1">
@@ -1083,6 +1087,20 @@ opcode: CP_LOAD_STATE4 (30) (4 dwords)
 		<reg32 offset="8" name="STRIDE" type="uint"/>
 		<reg32 offset="9" name="INSTANCE_COUNT" type="uint"/>
 		<reg32 offset="10" name="FIRST_INSTANCE" type="uint"/>
+	</stripe>
+	<stripe varset="a6xx_draw_indirect_opcode" variants="INDIRECT_OP_MESH" prefix="MESH">
+		<reg64 offset="3"  name="PRIM_COUNT" type="address"/>
+		<reg32 offset="5"  name="VERTEX_OFFSET_STRIDE" type="uint"/>
+		<!-- stride and initial offset for PA (per-primitive varying) buffer -->
+		<reg32 offset="6"  name="PER_PRIM_STRIDE" type="address"/>
+		<reg32 offset="7"  name="PER_PRIM_OFFSET" type="address"/>
+		<reg32 offset="8"  name="INDEX_OFFSET_STRIDE" type="address"/>
+		<reg32 offset="9"  name="PC_MESH_CNTL" type="a7xx_pc_mesh_cntl"/>
+		<reg32 offset="10" name="INDEX_SIZE" type="uint"/>
+		<reg32 offset="11" name="PC_MESH_STEREO_RENDERING_CNTL" type="a7xx_pc_mesh_stereo_rendering_cntl"/>
+		<reg64 offset="12" name="INDEX" type="address"/>
+		<!-- base address of per-primitive varyings, to be sent to PS with per-mesh offset as c0.xy. -->
+		<reg64 offset="14" name="PS_PER_PRIM_BASE" type="address"/>
 	</stripe>
 </domain>
 
@@ -2539,7 +2557,7 @@ opcode: CP_LOAD_STATE4 (30) (4 dwords)
 	<value name="AQE_DISPATCH_MESH_INDIRECT" value="7"/>
 </enum>
 
-<domain name="CP_AQE_COMMAND" width="32">
+<domain name="CP_SEND_ME_TO_AQE" width="32">
 	<reg32 offset="0" name="0">
 		<bitfield name="OPCODE" low="0" high="3" type="aqe_opcode" addvariant="yes"/>
 	</reg32>
@@ -2585,20 +2603,20 @@ opcode: CP_LOAD_STATE4 (30) (4 dwords)
 	</stripe>
 	<stripe varset="aqe_opcode" variants="AQE_TRACE_RAYS_INDIRECT2">
 		<reg64 name="INDIRECT_COMMAND" offset="1" type="address"/>
-		<reg64 name="GLOBAL_COUNT_0" offset="2" type="waddress"/>
-		<reg64 name="GLOBAL_COUNT_1" offset="4" type="waddress"/>
-		<reg32 name="SLOT_COUNT" offset="6" type="uint"/>
-		<reg64 name="SLOT_TO_SHADER" offset="7" type="waddress"/>
-		<reg64 name="SHADER_TO_SLOT" offset="9" type="waddress"/>
-		<reg64 name="COUNTS" offset="11" type="waddress"/>
-		<reg32 name="MAX_THREADS" offset="13" type="uint"/>
-		<reg64 name="PENDING_THREAD_IDS" offset="14" type="waddress"/>
-		<reg32 name="SCRATCH0_SIZE" offset="16" type="uint"/>
-		<reg64 name="SCRATCH0" offset="17" type="waddress"/>
-		<reg32 name="SCRATCH1_SIZE" offset="19" type="uint"/>
-		<reg64 name="SCRATCH1" offset="20" type="waddress"/>
-		<reg64 name="SHADER_IB_ADDRS" offset="22" type="address"/>
-		<reg64 name="SHADER_IB_LENGTHS" offset="24" type="address"/>
+		<reg64 name="GLOBAL_COUNT_0" offset="3" type="waddress"/>
+		<reg64 name="GLOBAL_COUNT_1" offset="5" type="waddress"/>
+		<reg32 name="SLOT_COUNT" offset="7" type="uint"/>
+		<reg64 name="SLOT_TO_SHADER" offset="8" type="waddress"/>
+		<reg64 name="SHADER_TO_SLOT" offset="10" type="waddress"/>
+		<reg64 name="COUNTS" offset="12" type="waddress"/>
+		<reg32 name="MAX_THREADS" offset="14" type="uint"/>
+		<reg64 name="PENDING_THREAD_IDS" offset="15" type="waddress"/>
+		<reg32 name="SCRATCH0_SIZE" offset="17" type="uint"/>
+		<reg64 name="SCRATCH0" offset="18" type="waddress"/>
+		<reg32 name="SCRATCH1_SIZE" offset="20" type="uint"/>
+		<reg64 name="SCRATCH1" offset="21" type="waddress"/>
+		<reg64 name="SHADER_IB_ADDRS" offset="23" type="address"/>
+		<reg64 name="SHADER_IB_LENGTHS" offset="25" type="address"/>
 	</stripe>
 	<stripe varset="aqe_opcode" variants="AQE_TRACE_RAYS_INDIRECT">
 		<reg64 name="RAYGEN_SBT" offset="1" type="address"/>
@@ -2664,6 +2682,16 @@ opcode: CP_LOAD_STATE4 (30) (4 dwords)
 		<reg64 name="MESH_COUNT_BASE" offset="27" type="address"/>
 		<reg32 name="MESH_COUNT_SIZE" offset="29" type="uint"/>
 	</stripe>
+</domain>
+
+<domain name="CP_SET_MVIZ_DATA" width="32">
+	<reg64 offset="0" name="BASE" type="address"/>
+	<reg32 offset="2" name="STRIDE" type="uint"/>
+	<reg32 offset="3" name="OFFSET" type="uint"/>
+	<reg32 offset="4" name="4">
+		<bitfield name="MVIZ_EN" pos="0" type="boolean"/>
+	</reg32>
+	<reg32 offset="5" name="SIZE" type="uint"/>
 </domain>
 
 </database>

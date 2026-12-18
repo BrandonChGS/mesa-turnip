@@ -218,7 +218,7 @@ struct pan_kmod_dev_props {
    uint32_t texture_features[4];
 
    /* L2 feature bits. */
-   uint32_t l2_features;
+   uint64_t l2_features;
 
    /* Maximum number of threads per core. */
    uint32_t max_threads_per_core;
@@ -228,6 +228,9 @@ struct pan_kmod_dev_props {
 
    /* Maximum number of threads per workgroup. */
    uint32_t max_threads_per_wg;
+
+   /* Granularity of number of active threads. */
+   uint32_t num_threads_active_granularity;
 
    /* Number of registers per core. Can be used to determine the maximum
     * number of threads that can be allocated for a specific shader based on

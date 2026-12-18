@@ -1066,32 +1066,15 @@ jay_emit_barrier(struct nir_to_jay_state *nj, nir_intrinsic_instr *intrin)
 }
 
 static void
-jay_emit_derivative(jay_builder *b,
-                    jay_def dst,
-                    nir_intrinsic_instr *intr,
-                    enum jay_quad_swizzle swz0,
-                    enum jay_quad_swizzle swz1)
+jay_emit_ddx_fine(jay_builder *b, jay_def dst, nir_intrinsic_instr *intr)
 {
    assert(intr->def.bit_size == 32 && "todo");
    jay_def val = nj_src(b, intr->src[0]);
 
    /* Keep x - x for NaNs and Infs. */
-   if (jay_is_uniform(val)) {
-      jay_ADD(b, JAY_TYPE_F32, dst, val, jay_negate(val));
-      return;
-   }
+   jay_def v0 = jay_is_uniform(val) ? val : jay_QUAD_LEFT_u32(b, val);
+   jay_def v1 = jay_is_uniform(val) ? val : jay_QUAD_RIGHT_u32(b, val);
 
-   /* dFdyfine gets split down to SIMD4 which requires UGPR vector temporaries
-    * for correctness (to get NoMask in non-uniform control flow).
-    */
-   bool split = swz0 == JAY_QUAD_SWIZZLE_XYXY;
-   enum jay_file tmpfile = split ? UGPR : GPR;
-   unsigned tmp_nr = split ? jay_ugpr_per_gpr(b->shader) : 1;
-   jay_def v0 = jay_alloc_def(b, tmpfile, 32, tmp_nr);
-   jay_def v1 = jay_alloc_def(b, tmpfile, 32, tmp_nr);
-
-   jay_QUAD_SWIZZLE(b, v0, val, swz0);
-   jay_QUAD_SWIZZLE(b, v1, val, swz1);
    jay_ADD(b, JAY_TYPE_F32, dst, v1, jay_negate(v0));
 }
 
@@ -2430,6 +2413,21 @@ extract_subspan_info(struct nir_to_jay_state *nj,
    }
 }
 
+static enum jay_quad_swap
+quad_swap_direction(const nir_intrinsic_instr *intr)
+{
+   switch (intr->intrinsic) {
+   case nir_intrinsic_quad_swap_horizontal:
+      return JAY_QUAD_SWAP_HORIZONTAL;
+   case nir_intrinsic_quad_swap_vertical:
+      return JAY_QUAD_SWAP_VERTICAL;
+   case nir_intrinsic_quad_swap_diagonal:
+      return JAY_QUAD_SWAP_DIAGONAL;
+   default:
+      UNREACHABLE("invalid quad swap direction");
+   }
+}
+
 static void
 jay_emit_intrinsic(struct nir_to_jay_state *nj, nir_intrinsic_instr *intr)
 {
@@ -2595,24 +2593,8 @@ jay_emit_intrinsic(struct nir_to_jay_state *nj, nir_intrinsic_instr *intr)
       jay_IS_HELPER(b, dst);
       break;
 
-   case nir_intrinsic_ddx:
-   case nir_intrinsic_ddx_coarse:
-      jay_emit_derivative(b, dst, intr, JAY_QUAD_SWIZZLE_XXXX,
-                          JAY_QUAD_SWIZZLE_YYYY);
-      break;
    case nir_intrinsic_ddx_fine:
-      jay_emit_derivative(b, dst, intr, JAY_QUAD_SWIZZLE_XXZZ,
-                          JAY_QUAD_SWIZZLE_YYWW);
-      break;
-
-   case nir_intrinsic_ddy:
-   case nir_intrinsic_ddy_coarse:
-      jay_emit_derivative(b, dst, intr, JAY_QUAD_SWIZZLE_XXXX,
-                          JAY_QUAD_SWIZZLE_ZZZZ);
-      break;
-   case nir_intrinsic_ddy_fine:
-      jay_emit_derivative(b, dst, intr, JAY_QUAD_SWIZZLE_XYXY,
-                          JAY_QUAD_SWIZZLE_ZWZW);
+      jay_emit_ddx_fine(b, dst, intr);
       break;
 
    case nir_intrinsic_first_invocation:
@@ -3040,9 +3022,24 @@ jay_emit_intrinsic(struct nir_to_jay_state *nj, nir_intrinsic_instr *intr)
    }
 
    case nir_intrinsic_quad_broadcast:
-      jay_QUAD_SWIZZLE(b, dst, nj_src(b, intr->src[0]),
-                       JAY_QUAD_SWIZZLE_XXXX + nir_src_as_uint(intr->src[1]));
+      jay_QUAD_BROADCAST(b, jay_type(JAY_TYPE_U, intr->def.bit_size), dst,
+                         nj_src(b, intr->src[0]),
+                         nir_src_as_uint(intr->src[1]));
       break;
+
+   case nir_intrinsic_quad_swap_horizontal:
+   case nir_intrinsic_quad_swap_vertical:
+   case nir_intrinsic_quad_swap_diagonal: {
+      unsigned bitsize = intr->def.bit_size;
+      assert(bitsize == 16 || bitsize == 32);
+      jay_def tmp = jay_alloc_def(b, UGPR, bitsize, b->shader->dispatch_width);
+      enum jay_type type = jay_type(JAY_TYPE_U, bitsize);
+
+      jay_QUAD_SWAP(b, type, tmp, nj_src(b, intr->src[0]),
+                    quad_swap_direction(intr));
+      jay_MOV(b, dst, tmp)->type = type;
+      break;
+   }
 
    case nir_intrinsic_select_active_intel: {
       uint64_t inactive_val = nir_intrinsic_inactive_value(intr);

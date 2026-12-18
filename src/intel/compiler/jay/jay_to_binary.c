@@ -101,6 +101,8 @@ to_gen_reg_nr(jay_shader *s,
        * by the required amount.
        */
       simd_offs = 0;
+   } else if (I->op == JAY_OPCODE_QUAD_SWAP) {
+      simd_offs = 0;
    }
 
    if (d.file == UGPR || (d.file == ACCUM && I->uniform)) {
@@ -326,31 +328,6 @@ jay_reg_offset_B(jay_shader *s, const jay_inst *I, signed idx)
    return nr * jay_grf_size_B(s) + offset_B;
 }
 
-static gen_operand
-quad_swizzle(const struct intel_device_info *devinfo,
-             gen_operand r,
-             const jay_inst *I)
-{
-   static const struct {
-      gen_region region;
-      unsigned element;
-   } map[] = {
-      [JAY_QUAD_SWIZZLE_XXXX] = { { 4, 4, 0 }, 0 },
-      [JAY_QUAD_SWIZZLE_YYYY] = { { 4, 4, 0 }, 1 },
-      [JAY_QUAD_SWIZZLE_ZZZZ] = { { 4, 4, 0 }, 2 },
-      [JAY_QUAD_SWIZZLE_WWWW] = { { 4, 4, 0 }, 3 },
-      [JAY_QUAD_SWIZZLE_XXZZ] = { { 2, 2, 0 }, 0 },
-      [JAY_QUAD_SWIZZLE_YYWW] = { { 2, 2, 0 }, 1 },
-      [JAY_QUAD_SWIZZLE_XYXY] = { { 0, 2, 1 }, 0 },
-      [JAY_QUAD_SWIZZLE_ZWZW] = { { 0, 2, 1 }, 2 },
-   };
-
-   enum jay_quad_swizzle swizzle = jay_quad_swizzle_swizzle(I);
-   assert(swizzle < ARRAY_SIZE(map));
-   r.region = map[swizzle].region;
-   return gen_element_offset(devinfo, r, map[swizzle].element);
-}
-
 #define OP(jay, hw, num) [JAY_OPCODE_##jay] = { GEN_OP_##hw, num }
 
 static const struct {
@@ -414,7 +391,10 @@ static const struct {
    OP(OFFSET_PACKED_PIXEL_COORDS, ADD, 2),
    OP(COARSE_PIXEL_CORNERS, AND, 1),
    OP(OR, OR, 2),
-   OP(QUAD_SWIZZLE, MOV, 1),
+   OP(QUAD_BROADCAST, MOV, 1),
+   OP(QUAD_LEFT, MOV, 1),
+   OP(QUAD_RIGHT, MOV, 1),
+   OP(QUAD_SWAP, MOV, 1),
    OP(RELOC, MOV, 0),
    OP(RNDD, RNDD, 1),
    OP(RNDE, RNDE, 1),
@@ -556,16 +536,43 @@ emit(struct jay_codegen *jc,
       break;
    }
 
-   case JAY_OPCODE_QUAD_SWIZZLE:
-      /* Quad swizzle can get split down to SIMD4 even on Xe2 where we don't
-       * have NibCtrl, but those cases use NoMask so it doesn't matter.
-       */
-      if (gen->chan_offset % 8) {
-         assert(gen->no_mask);
-         gen->chan_offset = 0;
+   case JAY_OPCODE_QUAD_BROADCAST:
+      gen->src[0] =
+         gen_element_offset(jc->devinfo, gen_restride(gen->src[0], 4, 4, 0),
+                            jay_quad_broadcast_index(I));
+      break;
+
+   case JAY_OPCODE_QUAD_LEFT:
+   case JAY_OPCODE_QUAD_RIGHT:
+      gen->src[0] =
+         gen_element_offset(jc->devinfo, gen_restride(gen->src[0], 2, 2, 0),
+                            I->op == JAY_OPCODE_QUAD_RIGHT);
+      break;
+
+   case JAY_OPCODE_QUAD_SWAP:
+      if (jay_quad_swap_direction(I) == JAY_QUAD_SWAP_HORIZONTAL) {
+         /* Horizontal swaps can be done in 2 instructions */
+         gen->dst.region.hstride = 2;
+         gen->src[0] = gen_restride(gen->src[0], 2, 1, 0);
+
+         if (I->simd_offs == 0) {
+            /* tmp.XZ <- src.YW */
+            gen->src[0] = gen_element_offset(jc->devinfo, gen->src[0], 1);
+         } else {
+            /* tmp.YW <- src.XZ */
+            gen->dst = gen_element_offset(jc->devinfo, gen->dst, 1);
+         }
+      } else {
+         /* Vertical and diagonal swaps take 4 instructions */
+         gen->dst = gen_element_offset(jc->devinfo, gen->dst, I->simd_offs);
+         gen->dst.region.hstride = 4;
+         gen->src[0] =
+            gen_element_offset(jc->devinfo, gen_restride(gen->src[0], 16, 4, 4),
+                               I->simd_offs ^ jay_quad_swap_direction(I));
       }
 
-      gen->src[0] = quad_swizzle(jc->devinfo, gen->src[0], I);
+      /* It's all NoMask anyway */
+      gen->chan_offset = 0;
       break;
 
    case JAY_OPCODE_BROADCAST_IMM: {

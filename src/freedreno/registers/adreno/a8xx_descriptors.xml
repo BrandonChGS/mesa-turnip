@@ -162,15 +162,15 @@ xsi:schemaLocation="https://gitlab.freedesktop.org/freedreno/ rules-fd.xsd">
 	<reg32 offset="6" name="6">
 		<bitfield name="MESH_IB_SIZE" low="0" high="19"/>
 	</reg32>
-	<reg32 offset="7" name="MAX_INDICES_PER_MESH"/>
-	<reg32 offset="8" name="MAX_INDICES_PER_VIEW"/>
-	<reg32 offset="9" name="VARYING_PER_MESH_SIZE"/>
-	<reg32 offset="10" name="VARYING_PER_VIEW_SIZE"/>
-	<reg32 offset="11" name="PRIMITIVE_VARYING_PER_MESH_SIZE"/>
-	<reg32 offset="12" name="PRIMITIVE_VARYING_PER_VIEW_SIZE"/>
-	<reg32 offset="13" name="MESH_VIS_PER_MESH_SIZE"/>
+	<reg32 offset="7" name="INDEX_MESH_STRIDE"/>
+	<reg32 offset="8" name="INDEX_VIEW_STRIDE"/>
+	<reg32 offset="9" name="VARYING_MESH_STRIDE"/>
+	<reg32 offset="10" name="VARYING_VIEW_STRIDE"/>
+	<reg32 offset="11" name="PRIMITIVE_VARYING_MESH_STRIDE"/>
+	<reg32 offset="12" name="PRIMITIVE_VARYING_VIEW_SRIDE"/>
+	<reg32 offset="13" name="MESH_VIS_MESH_STRIDE"/>
 	<reg32 offset="14" name="14"/>
-	<reg32 offset="15" name="MAX_VERTICES_PER_MESH"/>
+	<reg32 offset="15" name="VERTEX_OFFSET_VIEW_STRIDE"/>
 	<reg32 offset="16" name="16"/>
 	<reg32 offset="17" name="17" type="a7xx_pc_mesh_cntl"/>
 	<reg32 offset="18" name="TASK_NDRANGE_0" type="a6xx_sp_cs_ndrange_0"/>

@@ -1979,11 +1979,12 @@ tu_physical_device_init(struct tu_physical_device *device,
    const struct fd_dev_info info = fd_dev_info(&device->dev_id);
    assert(info.chip);
 
-   /* Print a suffix if raytracing is disabled by the SW fuse, in an attempt
-    * to avoid confusion when apps don't work.
+   /* Print a suffix for GPUs with ray-intersection support if raytracing is
+    * disabled by the SW fuse, in an attempt to avoid confusion when apps
+    * don't work.
     */
-   bool raytracing_disabled = info.props.has_sw_fuse &&
-      !device->has_raytracing;
+   bool raytracing_disabled = info.props.has_ray_intersection &&
+      info.props.has_sw_fuse && !device->has_raytracing;
    const char *rt_suffix = raytracing_disabled ? " (raytracing disabled)" : "";
 
    if (strncmp(fd_name, "FD", 2) == 0) {
@@ -2008,6 +2009,10 @@ tu_physical_device_init(struct tu_physical_device *device,
    case 8: {
       device->dev_info = info;
       device->info = &device->dev_info;
+
+      /* MSM has PC_CHICKEN_BITS_3 b20 set and firmware with the fix. */
+      if (!is_kgsl(instance))
+         device->dev_info.quirks.QCTDD11454083_indexed_draw_degenerate_prims = false;
 
       device->usable_gmem_size_gmem =
          fd6_calc_gmem_cache_offsets(&info, device->gmem_size,

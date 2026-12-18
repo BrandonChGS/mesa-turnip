@@ -708,7 +708,8 @@ static VkResult pvr_setup_texture_state_words(
    uint32_t view_index)
 {
    const struct pvr_image *image = vk_to_pvr_image(image_view->vk.image);
-   const struct pvr_image_plane *plane = pvr_single_plane_const(image);
+   const struct pvr_image_plane *plane =
+      pvr_plane_from_aspect_const(image, image_view->vk.aspects);
 
    STATIC_ASSERT(sizeof(descriptor->image) ==
                  sizeof(image_view->image_state[PVR_TEXTURE_STATE_SAMPLE]));
@@ -1110,7 +1111,8 @@ static void pvr_setup_pbe_state(
    uint32_t view_index)
 {
    const struct pvr_image *image = pvr_image_view_get_image(iview);
-   const struct pvr_image_plane *plane = pvr_single_plane_const(image);
+   const struct pvr_image_plane *plane =
+      pvr_plane_from_aspect_const(image, iview->vk.aspects);
    uint32_t level_pitch = plane->mip_levels[iview->vk.base_mip_level].pitch;
 
    struct pvr_pbe_surf_params surface_params;
@@ -1152,7 +1154,7 @@ static void pvr_setup_pbe_state(
     */
    surface_params.addr = PVR_DEV_ADDR_OFFSET(
       image->vma->dev_addr,
-      plane->layer_size * view_index +
+      plane->offset + plane->layer_size * view_index +
          plane->mip_levels[iview->vk.base_mip_level].offset);
 
    if (!iview->vk.storage.z_slice_offset) {
@@ -1545,7 +1547,8 @@ pvr_setup_emit_state(const struct pvr_device_info *dev_info,
          if (PVR_HAS_FEATURE(dev_info, gs_rta_support) &&
              rstate->layers > 1 &&
              image->memlayout != PVR_MEMLAYOUT_3DTWIDDLED) {
-            const struct pvr_image_plane *plane = pvr_single_plane_const(image);
+            const struct pvr_image_plane *plane =
+               pvr_plane_from_aspect_const(image, iview->vk.aspects);
 
             emit_state->layer_size[emit_state->emit_count] = plane->layer_size;
          }
@@ -8834,9 +8837,6 @@ pvr_write_draw_indirect_vdm_stream(struct pvr_cmd_buffer *cmd_buffer,
 
    pvr_cmd_pack(VDMCTRL_INDEX_LIST0)(&word0, list_hdr);
 
-   /* TODO: See if we can pre-upload the code section of all the pds programs
-    * and reuse them here.
-    */
    /* Generate and upload the PDS programs (code + data). */
    for (uint32_t i = 0U; i < count; i++) {
       struct pvr_cmd_buffer_state *state = &cmd_buffer->state;
@@ -10014,6 +10014,11 @@ void PVR_PER_ARCH(CmdNextSubpass2)(VkCommandBuffer commandBuffer,
        * ROGUE_CR_ISP_CTL::upass_start.
        */
       rp_info->isp_userpass = 0;
+      rp_info->subpass_idx++;
+
+      pvr_perform_start_of_render_clears(cmd_buffer, false);
+   } else {
+      rp_info->subpass_idx++;
    }
 
    hw_subpass = &next_hw_render->subpasses[next_map->subpass];
@@ -10045,8 +10050,6 @@ void PVR_PER_ARCH(CmdNextSubpass2)(VkCommandBuffer commandBuffer,
        !hw_subpass_load_op) {
       pvr_insert_transparent_obj(cmd_buffer, &state->current_sub_cmd->gfx);
    }
-
-   rp_info->subpass_idx++;
 
    rp_info->isp_userpass = pass->subpasses[rp_info->subpass_idx].isp_userpass;
    state->dirty.isp_userpass = true;

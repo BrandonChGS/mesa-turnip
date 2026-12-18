@@ -857,6 +857,7 @@ a7xx_gen2 = GPUProps(
         has_resbase = True,
         has_fsr_attachment_tile_mode = True,
         has_subpass_fence = True,
+        has_mad32_bf16 = True,
 
         QCTDD08049535 = True,
         QCTDD08901551 = True,
@@ -896,6 +897,7 @@ a7xx_gen3 = GPUProps(
         has_fsr_attachment_tile_mode = True,
         has_subpass_fence = True,
         subpass_fence_cleans_resolve = True,
+        has_mad32_bf16 = True,
 
         QCTDD08901551 = False,
         QCTDD10497382 = True,
@@ -1558,6 +1560,8 @@ add_gpus([
     ], A6xxGPUInfo(
         CHIP.A8XX,
         [a7xx_base, a7xx_gen3, a8xx_base, a8xx_gen1, a8xx_vpc_cache_sm, GPUProps(
+            # No RT support
+            has_ray_intersection = False,
             # This is possibly also needed for a830 (and all of a8xx),
             # move to a8xx_base if confirmed needed for a830.
             has_fs_tex_prefetch = False,
@@ -1603,7 +1607,7 @@ add_gpus([
     ], A6xxGPUInfo(
         CHIP.A8XX,
         [a7xx_base, a7xx_gen3, a8xx_base, a8xx_gen1, a8xx_vpc_cache_lg,
-         GPUProps(has_indexed_draw_split_quirk = True)],
+         GPUProps(QCTDD11454083 = True, has_indexed_draw_split_quirk = True)],
         gmem_size = 12 * 1024 * 1024,
         num_ccu = 6,
         num_slices = 3,

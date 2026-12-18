@@ -810,6 +810,9 @@ emit_alu(struct ir3_context *ctx, nir_alu_instr *alu)
          dst = ir3_MAD_F32_rpt(b, dst_sz, src[0], 0, src[1], 0, src[2], 0);
       }
       break;
+   case nir_op_bffmad_mixed_ir3:
+      dst = ir3_MAD32_BF16_rpt(b, dst_sz, src[0], 0, src[1], 0, src[2], 0);
+      break;
    case nir_op_flt:
       dst = ir3_CMPS_F_rpt(b, dst_sz, src[0], 0, src[1], 0);
       set_cat2_condition(dst.rpts, dst_sz, IR3_COND_LT);
@@ -910,7 +913,7 @@ emit_alu(struct ir3_context *ctx, nir_alu_instr *alu)
    case nir_op_umul_16x16:
       dst = ir3_MULL_U_rpt(b, dst_sz, src[0], 0, src[1], 0);
       break;
-   case nir_op_imadsh_mix16:
+   case nir_op_imadsh_mix16_ir3:
       if (use_shared) {
          struct ir3_instruction_rpt sixteen =
             create_immed_shared_rpt(b, dst_sz, 16, true);
@@ -1140,10 +1143,6 @@ emit_alu(struct ir3_context *ctx, nir_alu_instr *alu)
       break;
    case nir_op_ifind_msb_rev:
       dst = ir3_CLZ_S_rpt(b, dst_sz, src[0], 0);
-      break;
-   case nir_op_find_lsb:
-      dst = ir3_BFREV_B_rpt(b, dst_sz, src[0], 0);
-      dst = ir3_CLZ_B_rpt(b, dst_sz, dst, 0);
       break;
    case nir_op_bitfield_reverse:
       dst = ir3_BFREV_B_rpt(b, dst_sz, src[0], 0);
