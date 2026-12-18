@@ -837,6 +837,8 @@ a7xx_gen1 = GPUProps(
         QCTDD08049535 = True,
         QCTDD08407086 = True,
         QCTDD08517960 = True,
+        has_early_preamble = False,
+        has_scalar_predicates = False,
     )
 
 a7xx_gen2 = GPUProps(
