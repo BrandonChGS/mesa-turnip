@@ -1763,6 +1763,7 @@ add_gpus([
         [a7xx_base, a7xx_gen3, a8xx_base, a8xx_gen2, a8xx_vpc_cache_lg,
          GPUProps(
              shading_rate_matches_vk = True,
+             has_cat4_rpt_quirk = True,
          )],
         num_ccu = 6,
         num_slices = 3,
