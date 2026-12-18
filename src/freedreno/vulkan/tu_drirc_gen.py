@@ -146,6 +146,9 @@ def declare_options():
         B("tu_shuffle_uniform_probe", False,
           "Check divergent subgroup shuffle indices for a uniform value at run time and broadcast when they are",
           c_name="shuffle_uniform_probe"),
+        B("tu_relaxed_input_feedback", False,
+          "Only flush per overlapping primitive in sysmem for input attachments that are also written in the current rendering",
+          c_name="relaxed_input_feedback"),
 
         B("tu_enable_texel_buffer_emulation", False,
           "Emulate texel buffers to allow a higher limit for elements that is in line with what some D3D12 games expect",

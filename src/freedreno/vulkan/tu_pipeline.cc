@@ -4850,9 +4850,16 @@ tu_pipeline_has_static_feedback(const struct tu_pipeline *pipeline, VkPipelineCr
    return false;
 }
 
+/* By default any fragment shader reading input attachments gets
+ * FLUSH_PER_OVERLAP_AND_OVERWRITE. tu_relaxed_input_feedback limits that to
+ * input attachments that are also written in the current rendering.
+ */
 static bool
 tu_fs_reads_dynamic_feedback_input(struct tu_cmd_buffer *cmd, const struct tu_shader *fs)
 {
+   if (!cmd->device->instance->drirc.misc.relaxed_input_feedback)
+      return fs->fs.dynamic_input_attachments_used != 0;
+
    u_foreach_bit (idx, fs->fs.dynamic_input_attachments_used) {
       if (tu_dynamic_input_attachment_feedback_aspects(cmd, fs, idx))
          return true;
@@ -5203,16 +5210,20 @@ tu_pipeline_builder_emit_state(struct tu_pipeline_builder *builder,
          tu_pipeline_has_static_feedback(pipeline, builder->graphics_state.pipeline_flags) ||
          fs_uses_interlock;
 
+      const bool relaxed_input_feedback =
+         builder->device->instance->drirc.misc.relaxed_input_feedback;
+
       pipeline->prim_order.sysmem_single_prim_mode = static_feedback;
 
       DRAW_STATE_COND(prim_mode_sysmem,
                       TU_DYNAMIC_STATE_PRIM_MODE_SYSMEM,
-                      has_raster_order_state && !fs_uses_dynamic_inputs,
+                      has_raster_order_state &&
+                      !(relaxed_input_feedback && fs_uses_dynamic_inputs),
                       pipeline->output.raster_order_attachment_access ||
                       pipeline->ds.raster_order_attachment_access ||
                       fs_uses_interlock,
                       vk_pipeline_flags_feedback_loops(builder->graphics_state.pipeline_flags),
-                      false,
+                      !relaxed_input_feedback && fs_uses_dynamic_inputs,
                       &pipeline->prim_order.sysmem_single_prim_mode);
    }
 
