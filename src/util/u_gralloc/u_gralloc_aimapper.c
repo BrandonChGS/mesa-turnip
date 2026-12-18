@@ -89,6 +89,7 @@ typedef void *(*sphal_load_fn)(const char *name, int flag);
 struct aimapper_gralloc {
    struct u_gralloc base;
    AIMapper *mapper;
+   struct u_gralloc *fallback_gralloc;
 };
 
 /*
@@ -199,9 +200,9 @@ to_int(int64_t v, int *out)
 }
 
 static int
-aimapper_get_buffer_basic_info(struct u_gralloc *gralloc,
-                               struct u_gralloc_buffer_handle *hnd,
-                               struct u_gralloc_buffer_basic_info *out)
+aimapper_parse_basic_info(struct u_gralloc *gralloc,
+                          struct u_gralloc_buffer_handle *hnd,
+                          struct u_gralloc_buffer_basic_info *out)
 {
    struct aimapper_gralloc *gr = (struct aimapper_gralloc *)gralloc;
 
@@ -342,6 +343,22 @@ out_free:
 }
 
 static int
+aimapper_get_buffer_basic_info(struct u_gralloc *gralloc,
+                               struct u_gralloc_buffer_handle *hnd,
+                               struct u_gralloc_buffer_basic_info *out)
+{
+   struct aimapper_gralloc *gr = (struct aimapper_gralloc *)gralloc;
+
+   int ret = aimapper_parse_basic_info(gralloc, hnd, out);
+   if (ret == 0 || ret == -ENOMEM || !gr->fallback_gralloc)
+      return ret;
+
+   mesa_logd("aimapper: metadata rejected (%d), using the fallback backend",
+             ret);
+   return u_gralloc_get_buffer_basic_info(gr->fallback_gralloc, hnd, out);
+}
+
+static int
 aimapper_get_buffer_color_info(struct u_gralloc *gralloc,
                                struct u_gralloc_buffer_handle *hnd,
                                struct u_gralloc_buffer_color_info *out)
@@ -399,10 +416,15 @@ aimapper_get_buffer_color_info(struct u_gralloc *gralloc,
 static int
 destroy(struct u_gralloc *gralloc)
 {
+   struct aimapper_gralloc *gr = (struct aimapper_gralloc *)gralloc;
+
    /* The vendor mapper library stays loaded for the life of the process, as
     * libui keeps it: AIMapper_loadIMapper() hands out a process singleton.
     */
-   FREE(gralloc);
+   if (gr->fallback_gralloc)
+      gr->fallback_gralloc->ops.destroy(gr->fallback_gralloc);
+
+   FREE(gr);
    return 0;
 }
 
@@ -503,6 +525,8 @@ u_gralloc_aimapper_create(void)
    gr->base.ops.destroy = destroy;
 
    mesa_logi("Using IMapper v5 stable-C API via SP-HAL");
+
+   gr->fallback_gralloc = u_gralloc_fallback_create();
 
    return &gr->base;
 }
