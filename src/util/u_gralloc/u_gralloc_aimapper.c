@@ -86,6 +86,8 @@ typedef void *(*sphal_load_fn)(const char *name, int flag);
 
 #define MAX_PLANE_LAYOUTS_SIZE (64 * 1024)
 
+#define SMT_NAME "android.hardware.graphics.common.StandardMetadataType"
+
 struct aimapper_gralloc {
    struct u_gralloc base;
    AIMapper *mapper;
@@ -93,9 +95,12 @@ struct aimapper_gralloc {
 };
 
 /*
- * Values use the IMapper 4 encoding: a header (type name string, int64 type
- * id) followed by the payload. Strings are an int64 length and unterminated
- * bytes. Nothing is aligned, so every read goes through memcpy.
+ * Values use the MetadataWriter encoding of AOSP's stable-c
+ * IMapperMetadataTypes.h: a header (type name string, int64 type id)
+ * followed by the payload. Strings are an int64 length and unterminated
+ * bytes. Nothing is aligned, so every read goes through memcpy. Anything
+ * that does not match exactly is rejected and the buffer goes to the
+ * fallback backend.
  */
 struct md_reader {
    const uint8_t *p;
@@ -137,9 +142,19 @@ md_skip_str(struct md_reader *r)
 static bool
 md_header(struct md_reader *r, int64_t expect_type)
 {
-   md_skip_str(r);
+   int64_t len = md_i64(r);
+   if (!r->ok || len != (int64_t)strlen(SMT_NAME) ||
+       len > r->end - r->p || memcmp(r->p, SMT_NAME, (size_t)len) != 0)
+      return false;
+   md_take(r, NULL, (size_t)len);
    int64_t type = md_i64(r);
    return r->ok && type == expect_type;
+}
+
+static bool
+md_done(const struct md_reader *r)
+{
+   return r->ok && r->p == r->end;
 }
 
 static int32_t
@@ -166,7 +181,7 @@ md_scalar(struct aimapper_gralloc *gr, const native_handle_t *handle,
       return false;
 
    md_take(&r, out, out_size);
-   return r.ok;
+   return md_done(&r);
 }
 
 /* Reads an ExtendableType value (name string, int64 value), skipping the
@@ -186,8 +201,11 @@ md_extendable_value(struct aimapper_gralloc *gr, const native_handle_t *handle,
       return false;
 
    md_skip_str(&r);
-   *value = md_i64(&r);
-   return r.ok;
+   int64_t v = md_i64(&r);
+   if (!md_done(&r))
+      return false;
+   *value = v;
+   return true;
 }
 
 static bool
@@ -278,6 +296,9 @@ aimapper_parse_basic_info(struct u_gralloc *gralloc,
       if (!r.ok || !to_int(offset, &offsets[i]) || !to_int(stride, &strides[i]))
          goto out_free;
    }
+
+   if (!md_done(&r))
+      goto out_free;
 
 #ifdef HAS_FREEDRENO
    /* Qualcomm's mapper describes a UBWC buffer as two planes, the UBWC
