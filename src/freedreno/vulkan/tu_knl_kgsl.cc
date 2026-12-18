@@ -1769,8 +1769,16 @@ kgsl_syncobj_merge(struct tu_device *device,
          /* Contexts don't match or sync is an FD - convert aggregate `ret` to FD. */
          int fd = kgsl_syncobj_ts_to_fd(&ret);
          if (fd < 0) {
-            result = kgsl_sync_error(device, "timestamp fence creation", errno);
-            goto fail;
+            const int error = errno;
+            if (!kgsl_record_context_fault(ret.queue, ret.context_id, error)) {
+               result = kgsl_sync_error(device, "timestamp fence creation", error);
+               goto fail;
+            }
+
+            result = kgsl_syncobj_dup(device, sync, &ret);
+            if (result != VK_SUCCESS)
+               goto fail;
+            continue;
          }
          ret.fd = fd;
          ret.state = KGSL_SYNCOBJ_STATE_FD;
@@ -1780,7 +1788,10 @@ kgsl_syncobj_merge(struct tu_device *device,
       if (sync->state == KGSL_SYNCOBJ_STATE_TS) {
          sync_fd = kgsl_syncobj_ts_to_fd(sync);
          if (sync_fd < 0) {
-            result = kgsl_sync_error(device, "timestamp fence creation", errno);
+            const int error = errno;
+            if (kgsl_record_context_fault(sync->queue, sync->context_id, error))
+               continue;
+            result = kgsl_sync_error(device, "timestamp fence creation", error);
             goto fail;
          }
       }
