@@ -1570,7 +1570,9 @@ tu_get_properties(struct tu_physical_device *pdevice,
    tu_get_physical_device_properties_1_3(pdevice, props);
 
    /* VK_KHR_compute_shader_derivatives */
-   props->meshAndTaskShaderDerivatives = pdevice->info->chip >= 8;
+   props->meshAndTaskShaderDerivatives =
+      pdevice->info->chip >= 8 &&
+      pdevice->mesh_shader_mode != TU_MESH_SHADER_NONE;
 
    /* VK_KHR_cooperative_matrix */
    props->cooperativeMatrixSupportedStages =
