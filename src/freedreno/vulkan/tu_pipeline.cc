@@ -1213,7 +1213,7 @@ tu6_emit_vpc(struct tu_cs *cs,
             .clip_mask = COND(last, clip_cull_mask),
             .shadingrate = COND(last, VALIDREG(shading_rate_regid)),
          ));
-         if (CHIP >= A7XX && !mesh) {
+         if (CHIP >= A8XX && !mesh) {
             crb.add(VPC_MESH_CNTL(CHIP, 0));
          }
          break;
@@ -1319,7 +1319,7 @@ tu6_emit_vpc(struct tu_cs *cs,
    /* Mesh draws set the per-primitive attribute state in their own program
     * state; other draws turn it off.
     */
-   if constexpr (CHIP >= A7XX) {
+   if constexpr (CHIP >= A8XX) {
       if (!mesh) {
          crb.add(VPC_PA_CNTL(CHIP, 0));
          crb.add(PC_PA_CNTL(CHIP, 0));
