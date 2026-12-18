@@ -3530,10 +3530,11 @@ tu_knl_kgsl_load(struct tu_instance *instance, int fd)
 
    device->submitqueue_priority_count = 1;
 
-   /* Prefer timeline-based sync implementation if supported by the kernel,
-    * unless disabled through TU_DEBUG=notimelinesync.
+   /* Timeline-based sync and submission is opt-in through
+    * TU_DEBUG=timelinesync: the kernel can retire the signal before the
+    * command stream it covers has drained, which faulted games on A8XX.
     */
-   if (!TU_DEBUG(NO_TIMELINE_SYNC) &&
+   if (TU_DEBUG(TIMELINE_SYNC) && !TU_DEBUG(NO_TIMELINE_SYNC) &&
        kgsl_timeline_create_ioctl(fd, 0, &dummy_timeline_id) == 0) {
       kgsl_timeline_destroy_ioctl(fd, dummy_timeline_id);
       device->kgsl_sync_impl_type = TU_KGSL_SYNC_IMPL_TYPE_TIMELINE;

@@ -60,6 +60,7 @@ static const struct debug_control tu_debug_options[] = {
    { "notimelinesync", TU_DEBUG_NO_TIMELINE_SYNC },
    { "noibalias", TU_DEBUG_NO_IB_ALIAS },
    { "dgc", TU_DEBUG_DGC },
+   { "timelinesync", TU_DEBUG_TIMELINE_SYNC },
    { NULL, 0 }
 };
 
