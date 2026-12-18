@@ -69,6 +69,7 @@ static const struct debug_control tu_debug_options[] = {
    { "interlock", TU_DEBUG_INTERLOCK },
    { "barycentric", TU_DEBUG_BARYCENTRIC },
    { "mutableubwcall", TU_DEBUG_MUTABLE_UBWC_ALL },
+   { "dsresolve", TU_DEBUG_DS_RESOLVE },
    { NULL, 0 }
 };
 

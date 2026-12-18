@@ -151,6 +151,8 @@ struct tu_physical_device
    bool has_raytracing;
    bool has_aqe;
    enum tu_mesh_shader_mode mesh_shader_mode;
+   /* Depth/stencil resolve modes other than sample zero, A8XX opt-in. */
+   bool ds_resolve_modes;
    bool has_vm_bind;
    /* Whether a sparse queue can be created. */
    bool has_sparse;

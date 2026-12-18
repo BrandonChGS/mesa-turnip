@@ -1647,8 +1647,7 @@ tu_init_clear_blit_shaders(struct tu_device *dev)
                      static_cast<enum global_shader>(GLOBAL_SH_FS_RESOLVE_MS2 + i));
    }
 
-   /* Depth/stencil resolve modes beyond sample zero are only exposed on a8xx. */
-   if (dev->physical_device->info->chip >= A8XX) {
+   if (dev->physical_device->ds_resolve_modes) {
       static const VkResolveModeFlagBits modes[] = {
          VK_RESOLVE_MODE_AVERAGE_BIT,
          VK_RESOLVE_MODE_MIN_BIT,
@@ -2446,11 +2445,13 @@ tu_resolve_mode_needs_shader(VkResolveModeFlagBits mode)
  */
 template <chip CHIP>
 static bool
-tu_ds_resolve_needs_shader(VkResolveModeFlagBits depth_mode,
+tu_ds_resolve_needs_shader(const struct tu_device *dev,
+                           VkResolveModeFlagBits depth_mode,
                            VkResolveModeFlagBits stencil_mode)
 {
-   return CHIP >= A8XX && (tu_resolve_mode_needs_shader(depth_mode) ||
-                           tu_resolve_mode_needs_shader(stencil_mode));
+   return CHIP >= A8XX && dev->physical_device->ds_resolve_modes &&
+          (tu_resolve_mode_needs_shader(depth_mode) ||
+           tu_resolve_mode_needs_shader(stencil_mode));
 }
 
 static unsigned
@@ -5228,7 +5229,7 @@ tu_CmdResolveImage2(VkCommandBuffer commandBuffer,
       if (region_aspects & VK_IMAGE_ASPECT_STENCIL_BIT)
          stencil_mode = mode_info->stencilResolveMode;
    }
-   const bool mode_resolve = tu_ds_resolve_needs_shader<CHIP>(depth_mode, stencil_mode);
+   const bool mode_resolve = tu_ds_resolve_needs_shader<CHIP>(cmd->device, depth_mode, stencil_mode);
 
    bool shader_resolve = mode_resolve || !r2d_can_resolve(cmd->device, vk_src_format);
    const struct blit_ops *ops =
@@ -5392,7 +5393,7 @@ tu_resolve_sysmem(struct tu_cmd_buffer *cmd,
    bool src_separate_ds = src->image->vk.format == VK_FORMAT_D32_SFLOAT_S8_UINT;
    bool dst_separate_ds = dst->image->vk.format == VK_FORMAT_D32_SFLOAT_S8_UINT;
 
-   if (tu_ds_resolve_needs_shader<CHIP>(depth_mode, stencil_mode)) {
+   if (tu_ds_resolve_needs_shader<CHIP>(cmd->device, depth_mode, stencil_mode)) {
       /* One blit per plane and per distinct aspect mode. */
       const VkFormat planes[2][2] = {
          { VK_FORMAT_D32_SFLOAT, VK_FORMAT_S8_UINT },
@@ -7477,7 +7478,8 @@ tu_choose_gmem_layout(struct tu_cmd_buffer *cmd)
          if (tu_attachment_store_mismatched_mutability(cmd, a, gmem_a))
             cmd->state.gmem_layout = TU_GMEM_LAYOUT_AVOID_CCU;
          if (vk_format_is_depth_or_stencil(resolve_att->format) &&
-             tu_ds_resolve_needs_shader<CHIP>(subpass->depth_resolve_mode,
+             tu_ds_resolve_needs_shader<CHIP>(cmd->device,
+                                              subpass->depth_resolve_mode,
                                               subpass->stencil_resolve_mode))
             cmd->state.gmem_layout = TU_GMEM_LAYOUT_AVOID_CCU;
       }
@@ -7648,7 +7650,7 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
    bool store_separate_stencil = dst->store_stencil || resolve_d32s8_s8;
 
    /* Resolve modes other than sample zero need the mode-aware 3D blits. */
-   bool mode_resolve = resolve && tu_ds_resolve_needs_shader<CHIP>(depth_mode, stencil_mode);
+   bool mode_resolve = resolve && tu_ds_resolve_needs_shader<CHIP>(cmd->device, depth_mode, stencil_mode);
 
    bool use_fast_path = !unaligned && !mismatched_mutability && !resolve_d24s8_s8 && !mode_resolve &&
                         (a == gmem_a || blit_can_resolve<CHIP>(dst->format)) &&

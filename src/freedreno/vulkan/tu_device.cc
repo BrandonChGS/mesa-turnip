@@ -1289,7 +1289,7 @@ tu_get_physical_device_properties_1_2(struct tu_physical_device *pdevice,
    p->supportedStencilResolveModes  =
       VK_RESOLVE_MODE_SAMPLE_ZERO_BIT |
       VK_RESOLVE_MODE_CUSTOM_BIT_EXT;
-   if (pdevice->info->chip >= A8XX) {
+   if (pdevice->ds_resolve_modes) {
       p->supportedDepthResolveModes |= VK_RESOLVE_MODE_AVERAGE_BIT |
                                        VK_RESOLVE_MODE_MIN_BIT |
                                        VK_RESOLVE_MODE_MAX_BIT;
@@ -2109,6 +2109,10 @@ tu_physical_device_init(struct tu_physical_device *device,
    }
 
    device->expose_double_threadsize = info.props.supports_double_threadsize && !instance->drirc.misc.restrict_subgroup_size_64;
+
+   device->ds_resolve_modes =
+      device->info->chip >= A8XX &&
+      (instance->drirc.misc.ds_resolve_modes || TU_DEBUG_START(DS_RESOLVE));
 
    device->level1_dcache_size = util_cache_granularity();
    device->has_cached_non_coherent_memory =
