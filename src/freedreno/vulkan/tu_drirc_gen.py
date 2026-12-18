@@ -131,6 +131,12 @@ def declare_options():
         B("tu_cooperative_matrix", False,
           "Expose VK_KHR_cooperative_matrix",
           c_name="cooperative_matrix"),
+        B("tu_fragment_shader_interlock", False,
+          "Expose VK_EXT_fragment_shader_interlock on A8XX",
+          c_name="fragment_shader_interlock"),
+        B("tu_fragment_shader_barycentric", False,
+          "Expose VK_KHR_fragment_shader_barycentric on A8XX",
+          c_name="fragment_shader_barycentric"),
 
         B("tu_enable_texel_buffer_emulation", False,
           "Emulate texel buffers to allow a higher limit for elements that is in line with what some D3D12 games expect",

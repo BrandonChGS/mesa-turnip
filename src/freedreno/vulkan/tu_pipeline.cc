@@ -2591,10 +2591,13 @@ tu_pipeline_builder_compile_shaders(struct tu_pipeline_builder *builder,
    /* On a8xx, a fragment shader library that reads per-vertex inputs or the
     * barycentric coordinate is recompiled at link time with the provoking
     * vertex and primitive type of the complete pipeline, so libraries keep
-    * the NIR of their fragment and mesh shaders.
+    * the NIR of their fragment and mesh shaders. Only barycentrics and mesh
+    * shaders produce such fragment shaders.
     */
    const bool link_fs_primitive_key =
-      builder->device->physical_device->info->chip >= 8;
+      builder->device->physical_device->info->chip >= 8 &&
+      (builder->device->vk.enabled_features.fragmentShaderBarycentric ||
+       builder->device->vk.enabled_features.meshShader);
 
    bool retain_nir =
       (builder->create_flags &

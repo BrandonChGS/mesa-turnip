@@ -65,6 +65,8 @@ static const struct debug_control tu_debug_options[] = {
    { "sparseplaceholder", TU_DEBUG_SPARSE_PLACEHOLDER },
    { "mesh", TU_DEBUG_MESH },
    { "coopmat", TU_DEBUG_COOPMAT },
+   { "interlock", TU_DEBUG_INTERLOCK },
+   { "barycentric", TU_DEBUG_BARYCENTRIC },
    { NULL, 0 }
 };
 

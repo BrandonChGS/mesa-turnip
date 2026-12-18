@@ -272,6 +272,26 @@ tu_has_cooperative_matrix(const struct tu_physical_device *device)
           !device->expose_double_threadsize;
 }
 
+/* Fragment shader interlock and barycentrics are A8XX only and opt-in until
+ * validated on hardware: vkd3d-proton turns on ROVs, feature level 12_1 and
+ * GetAttributeAtVertex when they are present.
+ */
+static bool
+tu_has_fragment_shader_interlock(const struct tu_physical_device *device)
+{
+   return device->info->chip >= 8 &&
+          (device->instance->drirc.misc.fragment_shader_interlock ||
+           TU_DEBUG_START(INTERLOCK));
+}
+
+static bool
+tu_has_fragment_shader_barycentric(const struct tu_physical_device *device)
+{
+   return device->info->chip >= 8 &&
+          (device->instance->drirc.misc.fragment_shader_barycentric ||
+           TU_DEBUG_START(BARYCENTRIC));
+}
+
 /* Device-generated commands are experimental and only wired up for a8xx. */
 static bool
 tu_has_device_generated_commands(const struct tu_physical_device *device)
@@ -323,7 +343,8 @@ get_device_extensions(const struct tu_physical_device *device,
       .KHR_external_semaphore = true,
       .KHR_external_semaphore_fd = true,
       .KHR_format_feature_flags2 = true,
-      .KHR_fragment_shader_barycentric = device->info->chip >= 8,
+      .KHR_fragment_shader_barycentric =
+         tu_has_fragment_shader_barycentric(device),
       .KHR_fragment_shading_rate = device->info->props.has_attachment_shading_rate,
       .KHR_get_memory_requirements2 = true,
       .KHR_global_priority = true,
@@ -433,7 +454,8 @@ get_device_extensions(const struct tu_physical_device *device,
       .EXT_filter_cubic = device->info->props.has_tex_filter_cubic,
       .EXT_fragment_density_map = true,
       .EXT_fragment_density_map_offset = true,
-      .EXT_fragment_shader_interlock = device->info->chip >= 8,
+      .EXT_fragment_shader_interlock =
+         tu_has_fragment_shader_interlock(device),
       .EXT_frame_boundary = true,
       .EXT_global_priority = true,
       .EXT_global_priority_query = true,
@@ -711,7 +733,8 @@ tu_get_features(struct tu_physical_device *pdevice,
    features->dynamicRenderingLocalRead = true;
 
    /* VK_KHR_fragment_shader_barycentric */
-   features->fragmentShaderBarycentric = pdevice->info->chip >= 8;
+   features->fragmentShaderBarycentric =
+      tu_has_fragment_shader_barycentric(pdevice);
 
    /* VK_KHR_fragment_shading_rate */
    features->pipelineFragmentShadingRate = pdevice->info->props.has_attachment_shading_rate;
@@ -899,9 +922,12 @@ tu_get_features(struct tu_physical_device *pdevice,
    features->extendedDynamicState3ColorBlendAdvanced = false;
 
    /* VK_EXT_fragment_shader_interlock */
-   features->fragmentShaderSampleInterlock = pdevice->info->chip >= 8;
-   features->fragmentShaderPixelInterlock = pdevice->info->chip >= 8;
-   features->fragmentShaderShadingRateInterlock = pdevice->info->chip >= 8;
+   features->fragmentShaderSampleInterlock =
+      tu_has_fragment_shader_interlock(pdevice);
+   features->fragmentShaderPixelInterlock =
+      tu_has_fragment_shader_interlock(pdevice);
+   features->fragmentShaderShadingRateInterlock =
+      tu_has_fragment_shader_interlock(pdevice);
 
    /* VK_EXT_device_generated_commands */
    features->deviceGeneratedCommands =
@@ -1591,7 +1617,7 @@ tu_get_properties(struct tu_physical_device *pdevice,
    props->fragmentShadingRateWithShaderSampleMask = true;
    props->fragmentShadingRateWithConservativeRasterization = true;
    props->fragmentShadingRateWithFragmentShaderInterlock =
-      pdevice->info->chip >= 8;
+      tu_has_fragment_shader_interlock(pdevice);
    props->fragmentShadingRateWithCustomSampleLocations = true;
    props->fragmentShadingRateStrictMultiplyCombiner = true;
 

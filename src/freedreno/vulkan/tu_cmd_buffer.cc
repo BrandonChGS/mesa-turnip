@@ -9153,7 +9153,9 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
       BITSET_TEST(cmd->vk.dynamic_graphics_state.dirty,
                   MESA_VK_DYNAMIC_RS_PROVOKING_VERTEX) ||
       (cmd->state.dirty & TU_CMD_DIRTY_DRAW_STATE) ||
-      (CHIP >= A8XX && (cmd->state.dirty & TU_CMD_DIRTY_FS))) {
+      (CHIP >= A8XX && (cmd->state.dirty & TU_CMD_DIRTY_FS) &&
+       (cmd->device->vk.enabled_features.fragmentShaderBarycentric ||
+        cmd->device->vk.enabled_features.meshShader))) {
       bool primitive_restart_enabled =
          cmd->vk.dynamic_graphics_state.ia.primitive_restart_enable;
 

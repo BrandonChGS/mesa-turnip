@@ -2391,11 +2391,10 @@ tu6_emit_xs(struct tu_crb &crb,
          crb.add(SP_PS_VGS_CNTL(A7XX, 0));
       if (CHIP >= A8XX) {
          crb.add(SP_PS_HYSTERESIS(CHIP,
-            .dword = 0x100 |
+            .dword = COND(xs->per_vertex_inputs || xs->bary_coord,
+                          0x100 | A8XX_SP_PS_HYSTERESIS_BARYCOORD) |
                      COND(xs->per_vertex_inputs,
-                          A8XX_SP_PS_HYSTERESIS_PER_VERTEX) |
-                     COND(xs->per_vertex_inputs || xs->bary_coord,
-                          A8XX_SP_PS_HYSTERESIS_BARYCOORD)));
+                          A8XX_SP_PS_HYSTERESIS_PER_VERTEX)));
       }
 
       break;
