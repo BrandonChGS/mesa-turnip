@@ -146,6 +146,12 @@ def declare_options():
         B("tu_sync_renderpass_cache", False,
           "Clean UCHE and wait for idle before the CCU setup at the start of each render pass on A8XX",
           c_name="sync_renderpass_cache"),
+        B("tu_ib_alias", False,
+          "Fetch command streams through a KGSL virtual BO alias on A8XX, for games that hang when IB memory is freed",
+          c_name="ib_alias"),
+        B("tu_sparse_unbind_placeholder", False,
+          "Bind a placeholder over a sparse range before unbinding it on KGSL",
+          c_name="sparse_unbind_placeholder"),
     ]
 
     features_options = []

@@ -61,6 +61,8 @@ static const struct debug_control tu_debug_options[] = {
    { "noibalias", TU_DEBUG_NO_IB_ALIAS },
    { "dgc", TU_DEBUG_DGC },
    { "timelinesync", TU_DEBUG_TIMELINE_SYNC },
+   { "ibalias", TU_DEBUG_IB_ALIAS },
+   { "sparseplaceholder", TU_DEBUG_SPARSE_PLACEHOLDER },
    { NULL, 0 }
 };
 

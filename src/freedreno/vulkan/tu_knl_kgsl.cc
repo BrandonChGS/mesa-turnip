@@ -396,14 +396,17 @@ kgsl_align_flag(uint64_t align)
    return 0;
 }
 
-/* On A8XX, freeing IB memory with a plain GPUMEM_FREE_ID leads to GPU hangs,
- * even when the GPU is idle. Fetching IBs through a virtual BO alias whose
- * range is unbound before the memory is freed avoids them.
+/* On A8XX, freeing IB memory with a plain GPUMEM_FREE_ID has been reported
+ * to hang the GPU in some games. Fetching IBs through a virtual BO alias whose
+ * range is unbound before the memory is freed avoids that. Opt-in through
+ * TU_DEBUG=ibalias or the tu_ib_alias driconf option.
  */
 static bool
 kgsl_bo_needs_alias(struct tu_device *dev, enum tu_bo_alloc_flags flags)
 {
-   return !TU_DEBUG_START(NO_IB_ALIAS) &&
+   return (TU_DEBUG_START(IB_ALIAS) ||
+           dev->instance->drirc.misc.ib_alias) &&
+          !TU_DEBUG_START(NO_IB_ALIAS) &&
           (flags & TU_BO_ALLOC_NO_32B_ROLLOVER) &&
           dev->physical_device->has_sparse &&
           dev->physical_device->info->chip >= A8XX;
@@ -2309,7 +2312,8 @@ kgsl_submit_add_bind(struct tu_device *device,
    if (submit->bind_result != VK_SUCCESS)
       return;
 
-   if (!bo) {
+   if (!bo && (TU_DEBUG(SPARSE_PLACEHOLDER) ||
+               device->instance->drirc.misc.sparse_unbind_placeholder)) {
       /* KGSL rejects unbinding a range that is not fully bound, which
        * happens when sparse residency unbinds pages that were never bound.
        * Bind a placeholder over the whole range first so that the unbind
