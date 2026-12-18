@@ -1091,10 +1091,13 @@ tu_init_renderpass_attachment(struct tu_device *device,
    att->samples = samples;
    att->user_att = VK_ATTACHMENT_UNUSED;
    att->resolve_apply_transfer_function = device->physical_device->info->chip >= A8XX;
-   if (pAttachment->flags & VK_ATTACHMENT_DESCRIPTION_RESOLVE_SKIP_TRANSFER_FUNCTION_BIT_KHR)
+   att->resolve_enable_transfer_function = false;
+   if (pAttachment->flags & VK_ATTACHMENT_DESCRIPTION_RESOLVE_SKIP_TRANSFER_FUNCTION_BIT_KHR) {
       att->resolve_apply_transfer_function = false;
-   else if (pAttachment->flags & VK_ATTACHMENT_DESCRIPTION_RESOLVE_ENABLE_TRANSFER_FUNCTION_BIT_KHR)
+   } else if (pAttachment->flags & VK_ATTACHMENT_DESCRIPTION_RESOLVE_ENABLE_TRANSFER_FUNCTION_BIT_KHR) {
       att->resolve_apply_transfer_function = true;
+      att->resolve_enable_transfer_function = true;
+   }
 
    /* for d32s8, cpp is for the depth image, and
     * att->samples will be used as the cpp for the stencil image
@@ -1630,10 +1633,12 @@ tu_setup_dynamic_render_pass(struct tu_cmd_buffer *cmd_buffer,
          }
          att->will_be_resolved = false;
          const VkRenderingAttachmentFlagsKHR resolve_flags = vk_get_rendering_attachment_flags(att_info);
-         if (resolve_flags & VK_RENDERING_ATTACHMENT_RESOLVE_SKIP_TRANSFER_FUNCTION_BIT_KHR)
+         if (resolve_flags & VK_RENDERING_ATTACHMENT_RESOLVE_SKIP_TRANSFER_FUNCTION_BIT_KHR) {
             att->resolve_apply_transfer_function = false;
-         else if (resolve_flags & VK_RENDERING_ATTACHMENT_RESOLVE_ENABLE_TRANSFER_FUNCTION_BIT_KHR)
+         } else if (resolve_flags & VK_RENDERING_ATTACHMENT_RESOLVE_ENABLE_TRANSFER_FUNCTION_BIT_KHR) {
             att->resolve_apply_transfer_function = true;
+            att->resolve_enable_transfer_function = true;
+         }
          attachment_set_ops(device, att, VK_ATTACHMENT_LOAD_OP_NONE,
                             VK_ATTACHMENT_LOAD_OP_NONE,
                             att_info->storeOp,
@@ -1678,10 +1683,12 @@ tu_setup_dynamic_render_pass(struct tu_cmd_buffer *cmd_buffer,
                subpass->resolve_attachments[i].attachment = a++;
                att->will_be_resolved = true;
                const VkRenderingAttachmentFlagsKHR resolve_flags = vk_get_rendering_attachment_flags(att_info);
-               if (resolve_flags & VK_RENDERING_ATTACHMENT_RESOLVE_SKIP_TRANSFER_FUNCTION_BIT_KHR)
+               if (resolve_flags & VK_RENDERING_ATTACHMENT_RESOLVE_SKIP_TRANSFER_FUNCTION_BIT_KHR) {
                   resolve_att->resolve_apply_transfer_function = false;
-               else if (resolve_flags & VK_RENDERING_ATTACHMENT_RESOLVE_ENABLE_TRANSFER_FUNCTION_BIT_KHR)
+               } else if (resolve_flags & VK_RENDERING_ATTACHMENT_RESOLVE_ENABLE_TRANSFER_FUNCTION_BIT_KHR) {
                   resolve_att->resolve_apply_transfer_function = true;
+                  resolve_att->resolve_enable_transfer_function = true;
+               }
                resolve_att->resolve_views = info->viewMask;
                resolve_att->used_views = 0;
                if (pass->subpass_count > 1) {
@@ -2062,6 +2069,7 @@ tu_setup_dynamic_inheritance(struct tu_cmd_buffer *cmd_buffer,
       att->samples = subpass->samples;
       att->user_att = VK_ATTACHMENT_UNUSED;
       att->resolve_apply_transfer_function = cmd_buffer->device->physical_device->info->chip >= A8XX;
+      att->resolve_enable_transfer_function = false;
       subpass->color_attachments[i].attachment = a++;
 
       /* conservatively assume that the attachment may be conditionally
@@ -2086,6 +2094,7 @@ tu_setup_dynamic_inheritance(struct tu_cmd_buffer *cmd_buffer,
       att->samples = subpass->samples;
       att->user_att = VK_ATTACHMENT_UNUSED;
       att->resolve_apply_transfer_function = cmd_buffer->device->physical_device->info->chip >= A8XX;
+      att->resolve_enable_transfer_function = false;
       subpass->depth_stencil_attachment.attachment = a++;
       subpass->depth_used = depth_format != VK_FORMAT_UNDEFINED;
       subpass->stencil_used = stencil_format != VK_FORMAT_UNDEFINED;

@@ -3008,9 +3008,9 @@ event_blit_setup(struct tu_cs *cs,
                  const struct tu_render_pass_attachment *att,
                  enum a6xx_blit_event_type blit_event_type,
                  uint32_t clear_mask,
-                 bool apply_transfer_function)
+                 bool enable_transfer_function)
 {
-   const bool avg_linear = CHIP >= A8XX && apply_transfer_function && vk_format_is_srgb(att->format);
+   const bool avg_linear = CHIP >= A8XX && enable_transfer_function && vk_format_is_srgb(att->format);
 
    tu_cs_emit_regs(cs, A6XX_RB_RESOLVE_GMEM_BUFFER_INFO(.srgb = avg_linear, .samples = tu_msaa_samples(att->samples)));
 
@@ -6877,7 +6877,7 @@ tu_emit_blit(struct tu_cmd_buffer *cmd,
              bool scissor_per_layer,
              bool align_scissor,
              bool separate_stencil,
-             bool apply_transfer_function)
+             bool enable_transfer_function)
 {
    assert(blit_event_type != BLIT_EVENT_CLEAR);
    uint32_t clear_mask = 0;
@@ -6920,7 +6920,7 @@ tu_emit_blit(struct tu_cmd_buffer *cmd,
    }
 
    uint32_t buffer_id = tu_resolve_group_include_buffer<CHIP>(resolve_group, format);
-   event_blit_setup<CHIP>(cs, buffer_id, attachment, blit_event_type, clear_mask, apply_transfer_function);
+   event_blit_setup<CHIP>(cs, buffer_id, attachment, blit_event_type, clear_mask, enable_transfer_function);
 
    const struct fdl6_view *fdl_view = tu_image_view_fdl_view(iview, separate_stencil);
 
@@ -7623,6 +7623,7 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
 
    /* The transfer function is only ever skipped by a resolve. */
    const bool apply_transfer_function = resolve && dst->resolve_apply_transfer_function;
+   const bool enable_transfer_function = resolve && dst->resolve_enable_transfer_function;
 
    if (!dst->store && !dst->store_stencil)
       return;
@@ -7686,10 +7687,10 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
 
       if (store_common)
          tu_emit_blit<CHIP>(cmd, cs, resolve_group, dst_iview, src, clear_value, BLIT_EVENT_STORE,
-                            per_layer_render_area, true, false, apply_transfer_function);
+                            per_layer_render_area, true, false, enable_transfer_function);
       if (store_separate_stencil)
          tu_emit_blit<CHIP>(cmd, cs, resolve_group, dst_iview, src, clear_value, BLIT_EVENT_STORE,
-                            per_layer_render_area, true, true, apply_transfer_function);
+                            per_layer_render_area, true, true, enable_transfer_function);
 
       if (fast_path_conditional) {
          tu_cond_exec_end(cs);
