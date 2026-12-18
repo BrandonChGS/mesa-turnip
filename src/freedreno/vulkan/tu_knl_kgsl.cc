@@ -3651,10 +3651,17 @@ tu_kgsl_get_raytracing(int fd)
    return tu_kgsl_get_bool_prop(fd, KGSL_PROP_IS_RAYTRACING_ENABLED);
 }
 
+/* Kernels that predate KGSL_PROP_IS_AQE_ENABLED do not report the AQE at
+ * all; only an explicit "disabled" rules it out.
+ */
 static bool
 tu_kgsl_get_aqe(int fd)
 {
-   return tu_kgsl_get_bool_prop(fd, KGSL_PROP_IS_AQE_ENABLED);
+   uint32_t value;
+   if (get_kgsl_prop(fd, KGSL_PROP_IS_AQE_ENABLED, &value, sizeof(value)) != VK_SUCCESS)
+      return true;
+
+   return value;
 }
 
 VkResult
@@ -3739,6 +3746,7 @@ tu_knl_kgsl_load(struct tu_instance *instance, int fd)
    device->gmem_base = gmem_iova;
 
    device->has_raytracing = tu_kgsl_get_raytracing(fd);
+   device->has_aqe = tu_kgsl_get_aqe(fd);
 
    uint64_t ts;
    device->has_gpu_timestamp = kgsl_read_calibrated_ts(fd, &ts) == 0;
