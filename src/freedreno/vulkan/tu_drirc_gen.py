@@ -152,6 +152,9 @@ def declare_options():
         B("tu_a8xx_msaa_render_modes", False,
           "On A8XX, render single-subpass MSAA passes in GMEM, multi-subpass MSAA passes without input attachments and most 8x MSAA passes in sysmem, D32S8 MSAA passes with input attachments in GMEM, and cap D32_SFLOAT_S8_UINT at 4x MSAA",
           c_name="a8xx_msaa_render_modes"),
+        B("tu_a8xx_prim_alloc_threshold", False,
+          "Use a primitive allocation threshold of 0xf instead of 0x7 on A8XX",
+          c_name="a8xx_prim_alloc_threshold"),
 
         B("tu_enable_texel_buffer_emulation", False,
           "Emulate texel buffers to allow a higher limit for elements that is in line with what some D3D12 games expect",

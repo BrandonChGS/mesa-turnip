@@ -2063,6 +2063,13 @@ tu_physical_device_init(struct tu_physical_device *device,
          device->dev_info.props.msaa_8x_requires_sysmem = false;
       }
 
+      /* A8XX keeps the A7XX primitive allocation threshold unless opted in
+       * to 0xf.
+       */
+      if (device->info->chip >= 8 &&
+          !instance->drirc.misc.a8xx_prim_alloc_threshold)
+         device->dev_info.props.prim_alloc_threshold = 0x7;
+
       device->usable_gmem_size_gmem =
          fd6_calc_gmem_cache_offsets(&info, device->gmem_size,
                                      &device->config_gmem,
