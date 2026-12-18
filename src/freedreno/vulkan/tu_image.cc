@@ -711,11 +711,16 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
             is_mutable = true;
             /* Without a format list, the image could be viewed as a format
              * that cannot do UBWC at all. Unless TU_DEBUG=nomutableubwc,
-             * assume it is only viewed as UBWC-capable formats.
+             * assume it is only viewed as UBWC-capable formats, except for
+             * 64-bit storage images, which may be viewed as R64 for atomics.
              */
             bool no_fmt_list = !fmt_list || !fmt_list->viewFormatCount;
-            if (no_fmt_list ? TU_DEBUG(NO_MUTABLE_UBWC) :
-                !format_list_ubwc_possible(device, fmt_list, pCreateInfo))
+            bool r64_view_possible =
+               vk_format_get_blocksizebits(image->vk.format) == 64 &&
+               (pCreateInfo->usage & VK_IMAGE_USAGE_STORAGE_BIT);
+            if (no_fmt_list ?
+                   TU_DEBUG(NO_MUTABLE_UBWC) || r64_view_possible :
+                   !format_list_ubwc_possible(device, fmt_list, pCreateInfo))
                ubwc_enabled = false;
          }
 
