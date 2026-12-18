@@ -954,9 +954,9 @@ disk_cache_write_item_to_disk(struct disk_cache_put_job *dc_job,
 }
 
 /* Under Wine the launcher may pass a Windows path such as
- * C:\users\steamuser\cache in MESA_SHADER_CACHE_DIR. Map it to the
- * Wine prefix: $WINEPREFIX/drive_c/users/steamuser/cache. Without
- * WINEPREFIX, a path in the Steam directory is mapped to the Steam library
+ * C:\users\steamuser\cache in MESA_SHADER_CACHE_DIR. Map it through the
+ * prefix's drive links, as Wine does: $WINEPREFIX/dosdevices/c:/users/...
+ * Without WINEPREFIX, a path in the Steam directory is mapped to the Steam library
  * the game runs from, found by "/steamapps/" in the working directory.
  * Returns NULL if the path is not a Windows path or cannot be mapped.
  */
@@ -974,10 +974,10 @@ map_windows_cache_dir(void *mem_ctx, const char *path)
       drive = drive - 'A' + 'a';
 
    char *mapped = NULL;
-   const char *wineprefix = os_get_option("WINEPREFIX");
+   const char *wineprefix = os_get_option_secure("WINEPREFIX");
    if (wineprefix && *wineprefix) {
-      mapped = ralloc_asprintf(mem_ctx, "%s/drive_%c/%s", wineprefix, drive,
-                               path + 3);
+      mapped = ralloc_asprintf(mem_ctx, "%s/dosdevices/%c:/%s", wineprefix,
+                               drive, path + 3);
    } else if (drive == 'c' &&
               strncasecmp(path + 3, steam_dir, strlen(steam_dir)) == 0) {
       char cwd[4096];
