@@ -131,12 +131,18 @@ kgsl_timeline_wait_ioctl(int fd,
       .flags = flags
    };
 
-   /* The relative timeout keeps nanosecond precision. */
-   if (abs_timeout_ns == UINT64_MAX) {
-      req.tv_sec = req.tv_nsec = INT64_MAX;
+   /* KGSL treats tv_sec >= KTIME_SEC_MAX as forever and otherwise converts
+    * the timeout with msecs_to_jiffies(), which takes an unsigned int: a
+    * finite timeout of 2^32 ms (~49.7 days) or more wraps, and one that
+    * wraps to 0 becomes a poll that fails with EBUSY at once. Send every
+    * such wait as forever (tv_sec = INT64_MAX, tv_nsec = 0).
+    */
+   uint64_t now = os_time_get_nano();
+   uint64_t rel = abs_timeout_ns > now ? abs_timeout_ns - now : 0;
+   if (abs_timeout_ns >= INT64_MAX || rel / 1000000ull >= UINT32_MAX) {
+      req.tv_sec = INT64_MAX;
+      req.tv_nsec = 0;
    } else {
-      uint64_t now = os_time_get_nano();
-      uint64_t rel = abs_timeout_ns > now ? abs_timeout_ns - now : 0;
       req.tv_sec = rel / 1000000000ull;
       req.tv_nsec = rel % 1000000000ull;
    }
