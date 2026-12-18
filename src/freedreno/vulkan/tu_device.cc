@@ -210,10 +210,11 @@ is_kgsl(struct tu_instance *instance)
    return strcmp(instance->knl->name, "kgsl") == 0;
 }
 
-/* Mesh and task shaders are only exposed on A8XX. The native path keeps the
- * mesh output in GMEM and needs at least 18 MiB of it. The compute path is
- * opt-in through tu_compute_mesh_shader and needs 32 KiB of shared memory
- * for the emulated stages.
+/* Mesh and task shaders are only exposed on A8XX, and both paths are
+ * opt-in. The compute path (tu_compute_mesh_shader) needs 32 KiB of shared
+ * memory for the emulated stages. The native path (tu_native_mesh_shader or
+ * TU_DEBUG=mesh) keeps the mesh output in GMEM and needs at least 18 MiB of
+ * it.
  */
 static enum tu_mesh_shader_mode
 tu_choose_mesh_shader_mode(struct tu_physical_device *device)
@@ -231,7 +232,8 @@ tu_choose_mesh_shader_mode(struct tu_physical_device *device)
    /* The DRM backends ask the kernel whether the AQE is enabled; on KGSL
     * the GMEM size is the only requirement.
     */
-   if (device->gmem_size >= 18 * 1024 * 1024 &&
+   if ((instance->drirc.misc.native_mesh_shader || TU_DEBUG_START(MESH)) &&
+       device->gmem_size >= 18 * 1024 * 1024 &&
        (is_kgsl(instance) || device->has_aqe))
       return TU_MESH_SHADER_NATIVE;
 
@@ -1296,7 +1298,7 @@ tu_get_physical_device_properties_1_3(struct tu_physical_device *pdevice,
    /* The compute path runs task and mesh shaders as compute shaders, so they
     * can take a required subgroup size like compute.
     */
-   if (pdevice->instance->drirc.misc.compute_mesh_shader) {
+   if (pdevice->mesh_shader_mode == TU_MESH_SHADER_COMPUTE) {
       p->requiredSubgroupSizeStages |=
          VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT;
    }

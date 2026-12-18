@@ -1661,9 +1661,10 @@ use_sysmem_rendering(struct tu_cmd_buffer *cmd,
       return true;
    }
 
-   /* Native mesh draws can render in GMEM; the compute path cannot. */
-   if (cmd->state.rp.has_mesh &&
-       cmd->device->physical_device->mesh_shader_mode == TU_MESH_SHADER_COMPUTE) {
+   /* The compute path cannot render in GMEM, and native mesh draws write
+    * their varyings to GMEM below TU8_MESH_GMEM_END, where the tiles are.
+    */
+   if (cmd->state.rp.has_mesh) {
       cmd->state.rp.force_render_mode_reason = "Uses mesh shaders";
       return true;
    }

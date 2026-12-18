@@ -63,6 +63,7 @@ static const struct debug_control tu_debug_options[] = {
    { "timelinesync", TU_DEBUG_TIMELINE_SYNC },
    { "ibalias", TU_DEBUG_IB_ALIAS },
    { "sparseplaceholder", TU_DEBUG_SPARSE_PLACEHOLDER },
+   { "mesh", TU_DEBUG_MESH },
    { NULL, 0 }
 };
 
