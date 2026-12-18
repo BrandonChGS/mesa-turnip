@@ -377,6 +377,7 @@ tu_compile_shaders(struct tu_device *device,
                    char **nir_initial_disasm,
                    void *nir_initial_disasm_mem_ctx,
                    nir_shader **nir_out,
+                   const bool *lib_per_layer_viewport,
                    VkPipelineCreationFeedback *stage_feedbacks);
 
 VkResult

@@ -4140,6 +4140,7 @@ tu_compile_shaders(struct tu_device *device,
                    char **nir_initial_disasm,
                    void *nir_initial_disasm_mem_ctx,
                    nir_shader **nir_out,
+                   const bool *lib_per_layer_viewport,
                    VkPipelineCreationFeedback *stage_feedbacks)
 {
    struct ir3_shader_key ir3_key = {};
@@ -4233,8 +4234,14 @@ tu_compile_shaders(struct tu_device *device,
 
    for (mesa_shader_stage stage = MESA_SHADER_VERTEX; stage < MESA_SHADER_MESH_STAGES;
         stage = static_cast<mesa_shader_stage>(stage + 1)) {
-      if (!stage_infos[stage])
+      /* NIR from a library was already lowered, so take what the lowering
+       * found from the library's shader.
+       */
+      if (!stage_infos[stage]) {
+         if (nir[stage] && lib_per_layer_viewport)
+            info[stage].per_layer_viewport = lib_per_layer_viewport[stage];
          continue;
+      }
 
       int64_t stage_start = os_time_get_nano();
 

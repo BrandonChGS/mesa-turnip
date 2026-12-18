@@ -2634,6 +2634,7 @@ tu_pipeline_builder_compile_shaders(struct tu_pipeline_builder *builder,
 
    /* Forward declare everything due to the goto usage */
    nir_shader *nir[ARRAY_SIZE(stage_infos)] = { NULL };
+   bool lib_per_layer_viewport[ARRAY_SIZE(stage_infos)] = {};
    struct tu_shader *shaders[ARRAY_SIZE(stage_infos)] = { NULL };
    nir_shader *post_link_nir[ARRAY_SIZE(nir)] = { NULL };
    char *nir_initial_disasm[ARRAY_SIZE(stage_infos)] = { NULL };
@@ -2783,6 +2784,9 @@ tu_pipeline_builder_compile_shaders(struct tu_pipeline_builder *builder,
                nir[j] = nir_shader_clone(builder->mem_ctx,
                      library->shaders[j].nir);
                keys[j] = library->shaders[j].key;
+               lib_per_layer_viewport[j] =
+                  library->base.shaders[j] &&
+                  library->base.shaders[j]->per_layer_viewport;
                must_compile = true;
             }
          }
@@ -2956,6 +2960,7 @@ tu_pipeline_builder_compile_shaders(struct tu_pipeline_builder *builder,
                                   executable_info ? nir_initial_disasm : NULL,
                                   pipeline->executables_mem_ctx,
                                   retain_nir ? post_link_nir : NULL,
+                                  lib_per_layer_viewport,
                                   stage_feedbacks);
 
       if (result != VK_SUCCESS)
