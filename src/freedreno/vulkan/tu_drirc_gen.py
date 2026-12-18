@@ -128,6 +128,9 @@ def declare_options():
         B("tu_native_mesh_shader", False,
           "Expose mesh and task shaders through the A8XX AQE",
           c_name="native_mesh_shader"),
+        B("tu_cooperative_matrix", False,
+          "Expose VK_KHR_cooperative_matrix",
+          c_name="cooperative_matrix"),
 
         B("tu_enable_texel_buffer_emulation", False,
           "Emulate texel buffers to allow a higher limit for elements that is in line with what some D3D12 games expect",

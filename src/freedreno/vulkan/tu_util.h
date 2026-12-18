@@ -82,6 +82,7 @@ enum tu_debug_flags : uint64_t
    TU_DEBUG_IB_ALIAS                 = BITFIELD64_BIT(46),
    TU_DEBUG_SPARSE_PLACEHOLDER       = BITFIELD64_BIT(47),
    TU_DEBUG_MESH                     = BITFIELD64_BIT(49),
+   TU_DEBUG_COOPMAT                  = BITFIELD64_BIT(50),
 };
 
 struct tu_env {

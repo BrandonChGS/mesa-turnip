@@ -258,11 +258,17 @@ tu_legacy_minprecision_compat(const struct tu_physical_device *device)
            fd_dev_gen(&device->dev_id) == 7);
 }
 
-/* The cooperative matrix lowering assumes one 64-wide wave per subgroup. */
+/* Cooperative matrices are opt-in until validated on hardware. The lowering
+ * assumes one 64-wide wave per subgroup, which tu_advertise_wave32_compat
+ * breaks by running each half of a wave as one subgroup.
+ */
 static bool
 tu_has_cooperative_matrix(const struct tu_physical_device *device)
 {
-   return device->info->threadsize_base == 64 &&
+   return (device->instance->drirc.misc.cooperative_matrix ||
+           TU_DEBUG_START(COOPMAT)) &&
+          !device->instance->drirc.misc.advertise_wave32_compat &&
+          device->info->threadsize_base == 64 &&
           !device->expose_double_threadsize;
 }
 
@@ -695,8 +701,7 @@ tu_get_features(struct tu_physical_device *pdevice,
 
    /* VK_KHR_cooperative_matrix */
    features->cooperativeMatrix = tu_has_cooperative_matrix(pdevice);
-   features->cooperativeMatrixRobustBufferAccess =
-      tu_has_cooperative_matrix(pdevice);
+   features->cooperativeMatrixRobustBufferAccess = false;
 
    /* VK_KHR_copy_memory_indirect */
    features->indirectMemoryCopy = true;
