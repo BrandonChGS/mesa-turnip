@@ -5219,10 +5219,10 @@ tu_CmdResolveImage2(VkCommandBuffer commandBuffer,
     */
    VkResolveModeFlagBits depth_mode = VK_RESOLVE_MODE_NONE;
    VkResolveModeFlagBits stencil_mode = VK_RESOLVE_MODE_NONE;
+   VkImageAspectFlags region_aspects = 0;
+   for (uint32_t i = 0; i < pResolveImageInfo->regionCount; ++i)
+      region_aspects |= pResolveImageInfo->pRegions[i].srcSubresource.aspectMask;
    if (mode_info && vk_format_is_depth_or_stencil(vk_src_format)) {
-      VkImageAspectFlags region_aspects = 0;
-      for (uint32_t i = 0; i < pResolveImageInfo->regionCount; ++i)
-         region_aspects |= pResolveImageInfo->pRegions[i].srcSubresource.aspectMask;
       if (region_aspects & VK_IMAGE_ASPECT_DEPTH_BIT)
          depth_mode = mode_info->resolveMode;
       if (region_aspects & VK_IMAGE_ASPECT_STENCIL_BIT)
@@ -5256,6 +5256,10 @@ tu_CmdResolveImage2(VkCommandBuffer commandBuffer,
             for (unsigned s = 0; s < step_count; s++)
                steps[s].aspects = VK_IMAGE_ASPECT_COLOR_BIT;
          }
+      } else if (plane_aspects == (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT) &&
+                 (region_aspects & plane_aspects) != plane_aspects) {
+         /* Only write the aspect the regions resolve. */
+         steps[0].aspects = region_aspects & plane_aspects;
       }
 
       for (unsigned step = 0; step < step_count; step++) {
@@ -5265,6 +5269,9 @@ tu_CmdResolveImage2(VkCommandBuffer commandBuffer,
 
          for (uint32_t i = 0; i < pResolveImageInfo->regionCount; ++i) {
             const VkImageResolve2 *info = &pResolveImageInfo->pRegions[i];
+            if (separate_ds && !(info->srcSubresource.aspectMask & plane_aspects))
+               continue;
+
             uint32_t layers =
                MAX2(info->extent.depth, vk_image_subresource_layer_count(&dst_image->vk, &info->dstSubresource));
 
