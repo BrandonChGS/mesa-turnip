@@ -235,12 +235,9 @@ tu_choose_mesh_shader_mode(struct tu_physical_device *device)
          TU_MESH_SHADER_COMPUTE : TU_MESH_SHADER_NONE;
    }
 
-   /* The DRM backends ask the kernel whether the AQE is enabled; on KGSL
-    * the GMEM size is the only requirement.
-    */
+   /* Every backend asks the kernel whether the AQE is enabled. */
    if ((instance->drirc.misc.native_mesh_shader || TU_DEBUG_START(MESH)) &&
-       device->gmem_size >= 18 * 1024 * 1024 &&
-       (is_kgsl(instance) || device->has_aqe))
+       device->gmem_size >= 18 * 1024 * 1024 && device->has_aqe)
       return TU_MESH_SHADER_NATIVE;
 
    return TU_MESH_SHADER_NONE;
