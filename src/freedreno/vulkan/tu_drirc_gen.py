@@ -137,6 +137,9 @@ def declare_options():
         B("tu_fragment_shader_barycentric", False,
           "Expose VK_KHR_fragment_shader_barycentric on A8XX",
           c_name="fragment_shader_barycentric"),
+        B("tu_shader_untyped_pointers", False,
+          "Expose VK_KHR_shader_untyped_pointers",
+          c_name="shader_untyped_pointers"),
 
         B("tu_enable_texel_buffer_emulation", False,
           "Emulate texel buffers to allow a higher limit for elements that is in line with what some D3D12 games expect",
