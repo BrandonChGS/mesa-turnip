@@ -898,7 +898,8 @@ ir3_finalize_nir(struct ir3_compiler *compiler,
    NIR_PASS(_, s, ir3_nir_lower_sparse_residency);
    NIR_PASS(_, s, ir3_nir_min_lod_workaround);
 
-   if (compiler->info->props.cube_coord_hang_quirk)
+   if (compiler->info->props.cube_coord_hang_quirk &&
+       compiler->options.sanitize_cube_coords)
       NIR_PASS(_, s, ir3_nir_lower_cube_coord);
 
    /* for opencl kernels, TPL1_MODE_CNTL should be configured for

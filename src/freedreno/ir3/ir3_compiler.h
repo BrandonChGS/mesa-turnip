@@ -64,6 +64,11 @@ struct ir3_compiler_options {
     * broadcast with movs when they are.
     */
    bool shuffle_uniform_probe;
+
+   /* Replace cube map directions without a defined face projection on GPUs
+    * with cube_coord_hang_quirk.
+    */
+   bool sanitize_cube_coords;
 };
 
 struct ir3_compiler {
