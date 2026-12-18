@@ -327,7 +327,7 @@ get_device_extensions(const struct tu_physical_device *device,
       .KHR_compute_shader_derivatives = true,
       .KHR_cooperative_matrix = tu_has_cooperative_matrix(device),
       .KHR_copy_commands2 = true,
-      .KHR_copy_memory_indirect = true,
+      .KHR_copy_memory_indirect = device->copy_memory_indirect,
       .KHR_create_renderpass2 = true,
       .KHR_dedicated_allocation = true,
       .KHR_deferred_host_operations = true,
@@ -733,8 +733,9 @@ tu_get_features(struct tu_physical_device *pdevice,
    features->cooperativeMatrixRobustBufferAccess = false;
 
    /* VK_KHR_copy_memory_indirect */
-   features->indirectMemoryCopy = true;
-   features->indirectMemoryToImageCopy = true;
+   features->indirectMemoryCopy = pdevice->copy_memory_indirect;
+   features->indirectMemoryToImageCopy =
+      pdevice->copy_memory_indirect && pdevice->info->chip >= A8XX;
 
    /* VK_KHR_dynamic_rendering_local_read */
    features->dynamicRenderingLocalRead = true;
@@ -2113,6 +2114,8 @@ tu_physical_device_init(struct tu_physical_device *device,
    device->ds_resolve_modes =
       device->info->chip >= A8XX &&
       (instance->drirc.misc.ds_resolve_modes || TU_DEBUG_START(DS_RESOLVE));
+   device->copy_memory_indirect =
+      instance->drirc.misc.copy_memory_indirect || TU_DEBUG_START(COPY_INDIRECT);
 
    device->level1_dcache_size = util_cache_granularity();
    device->has_cached_non_coherent_memory =

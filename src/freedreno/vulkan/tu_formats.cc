@@ -432,7 +432,7 @@ tu_physical_device_get_format_properties(
       optimal = 0;
    }
 
-   if (physical_device->info->chip >= 8 &&
+   if (physical_device->info->chip >= 8 && physical_device->copy_memory_indirect &&
        (optimal & VK_FORMAT_FEATURE_2_TRANSFER_DST_BIT) &&
        tu_format_supports_copy_memory_to_image_indirect(vk_format))
       optimal |= VK_FORMAT_FEATURE_2_COPY_IMAGE_INDIRECT_DST_BIT_KHR;

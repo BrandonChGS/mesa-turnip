@@ -70,6 +70,7 @@ static const struct debug_control tu_debug_options[] = {
    { "barycentric", TU_DEBUG_BARYCENTRIC },
    { "mutableubwcall", TU_DEBUG_MUTABLE_UBWC_ALL },
    { "dsresolve", TU_DEBUG_DS_RESOLVE },
+   { "copyindirect", TU_DEBUG_COPY_INDIRECT },
    { NULL, 0 }
 };
 

@@ -88,6 +88,7 @@ enum tu_debug_flags : uint64_t
    TU_DEBUG_BARYCENTRIC              = BITFIELD64_BIT(52),
    TU_DEBUG_MUTABLE_UBWC_ALL         = BITFIELD64_BIT(53),
    TU_DEBUG_DS_RESOLVE               = BITFIELD64_BIT(54),
+   TU_DEBUG_COPY_INDIRECT            = BITFIELD64_BIT(55),
 };
 
 struct tu_env {

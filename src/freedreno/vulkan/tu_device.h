@@ -153,6 +153,8 @@ struct tu_physical_device
    enum tu_mesh_shader_mode mesh_shader_mode;
    /* Depth/stencil resolve modes other than sample zero, A8XX opt-in. */
    bool ds_resolve_modes;
+   /* VK_KHR_copy_memory_indirect, opt-in. */
+   bool copy_memory_indirect;
    bool has_vm_bind;
    /* Whether a sparse queue can be created. */
    bool has_sparse;
