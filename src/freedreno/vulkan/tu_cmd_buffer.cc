@@ -8406,7 +8406,7 @@ tu6_const_size(struct tu_cmd_buffer *cmd,
                               MESA_SHADER_COMPUTE);
    } else {
       for (uint32_t type = MESA_SHADER_VERTEX; type <= MESA_SHADER_MESH; type++) {
-         if (!cmd->state.shaders[type])
+         if (type == MESA_SHADER_COMPUTE || !cmd->state.shaders[type])
             continue;
          dwords += tu6_user_consts_size(&cmd->state.shaders[type]->const_state,
                                         ldgk,
