@@ -703,7 +703,13 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
             }
          } else {
             is_mutable = true;
-            if (!format_list_ubwc_possible(device, fmt_list, pCreateInfo))
+            /* Without a format list, the image could be viewed as a format
+             * that cannot do UBWC at all. Unless TU_DEBUG=nomutableubwc,
+             * assume it is only viewed as UBWC-capable formats.
+             */
+            bool no_fmt_list = !fmt_list || !fmt_list->viewFormatCount;
+            if (no_fmt_list ? TU_DEBUG(NO_MUTABLE_UBWC) :
+                !format_list_ubwc_possible(device, fmt_list, pCreateInfo))
                ubwc_enabled = false;
          }
 

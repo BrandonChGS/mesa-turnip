@@ -81,6 +81,7 @@ enum tu_debug_flags : uint64_t
    TU_DEBUG_TIMELINE_SYNC            = BITFIELD64_BIT(45),
    TU_DEBUG_IB_ALIAS                 = BITFIELD64_BIT(46),
    TU_DEBUG_SPARSE_PLACEHOLDER       = BITFIELD64_BIT(47),
+   TU_DEBUG_NO_MUTABLE_UBWC          = BITFIELD64_BIT(48),
    TU_DEBUG_MESH                     = BITFIELD64_BIT(49),
    TU_DEBUG_COOPMAT                  = BITFIELD64_BIT(50),
    TU_DEBUG_INTERLOCK                = BITFIELD64_BIT(51),
