@@ -3515,7 +3515,11 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
    global = static_cast<struct tu6_global *>(device->global_bo->map);
    device->global_bo_map = global;
    global->always_one = 1;
-   tu_init_clear_blit_shaders(device);
+   result = tu_init_clear_blit_shaders(device);
+   if (result != VK_SUCCESS) {
+      vk_startup_errorf(device->instance, result, "clear/blit shaders");
+      goto fail_null_accel_struct;
+   }
 
    if (device->vk.enabled_features.accelerationStructure &&
        device->vk.enabled_features.nullDescriptor) {

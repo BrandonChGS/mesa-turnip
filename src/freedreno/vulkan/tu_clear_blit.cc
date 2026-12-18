@@ -1612,9 +1612,14 @@ build_copy_memory_indirect_fs_shader(bool uint)
 }
 
 static void
-compile_shader(struct tu_device *dev, struct nir_shader *nir,
+compile_shader(struct tu_device *dev, VkResult *result, struct nir_shader *nir,
                unsigned consts, unsigned *offset, enum global_shader idx)
 {
+   if (*result != VK_SUCCESS) {
+      ralloc_free(nir);
+      return;
+   }
+
    nir->options = ir3_get_compiler_options(dev->compiler);
 
    nir_assign_io_var_locations(nir, nir_var_shader_in);
@@ -1645,8 +1650,18 @@ compile_shader(struct tu_device *dev, struct nir_shader *nir,
 
    struct tu6_global *global = dev->global_bo_map;
 
-   assert(*offset + so->info.sizedwords <= ARRAY_SIZE(global->shaders));
    dev->global_shaders[idx] = sh;
+   if (!so) {
+      *result = vk_errorf(dev, VK_ERROR_INITIALIZATION_FAILED,
+                          "failed to compile internal shader %u", idx);
+      return;
+   }
+   if (*offset + so->info.sizedwords > ARRAY_SIZE(global->shaders)) {
+      *result = vk_errorf(dev, VK_ERROR_INITIALIZATION_FAILED,
+                          "internal shaders exceed %zu dwords",
+                          ARRAY_SIZE(global->shaders));
+      return;
+   }
    dev->global_shader_variants[idx] = so;
    memcpy(&global->shaders[*offset], so->bin,
           sizeof(uint32_t) * so->info.sizedwords);
@@ -1655,21 +1670,22 @@ compile_shader(struct tu_device *dev, struct nir_shader *nir,
    *offset += align(so->info.sizedwords, 32);
 }
 
-void
+VkResult
 tu_init_clear_blit_shaders(struct tu_device *dev)
 {
+   VkResult result = VK_SUCCESS;
    unsigned offset = 0;
-   compile_shader(dev, build_blit_vs_shader(), 3, &offset, GLOBAL_SH_VS_BLIT);
-   compile_shader(dev, build_multi_blit_vs_shader(), 3, &offset, GLOBAL_SH_VS_MULTI_BLIT);
-   compile_shader(dev, build_clear_vs_shader(), 2, &offset, GLOBAL_SH_VS_CLEAR);
-   compile_shader(dev, build_blit_fs_shader(false, false), 0, &offset, GLOBAL_SH_FS_BLIT);
-   compile_shader(dev, build_blit_fs_shader(true, false), 0, &offset, GLOBAL_SH_FS_BLIT_ZSCALE);
-   compile_shader(dev, build_blit_fs_shader(false, true), 0, &offset, GLOBAL_SH_FS_BLIT_SWAP_COORDS);
-   compile_shader(dev, build_blit_fs_shader(true, true), 0, &offset, GLOBAL_SH_FS_BLIT_ZSCALE_SWAP_COORDS);
-   compile_shader(dev, build_ms_copy_fs_shader(false), 0, &offset, GLOBAL_SH_FS_COPY_MS);
-   compile_shader(dev, build_ms_copy_fs_shader(true), 0, &offset, GLOBAL_SH_FS_COPY_MS_HALF);
+   compile_shader(dev, &result, build_blit_vs_shader(), 3, &offset, GLOBAL_SH_VS_BLIT);
+   compile_shader(dev, &result, build_multi_blit_vs_shader(), 3, &offset, GLOBAL_SH_VS_MULTI_BLIT);
+   compile_shader(dev, &result, build_clear_vs_shader(), 2, &offset, GLOBAL_SH_VS_CLEAR);
+   compile_shader(dev, &result, build_blit_fs_shader(false, false), 0, &offset, GLOBAL_SH_FS_BLIT);
+   compile_shader(dev, &result, build_blit_fs_shader(true, false), 0, &offset, GLOBAL_SH_FS_BLIT_ZSCALE);
+   compile_shader(dev, &result, build_blit_fs_shader(false, true), 0, &offset, GLOBAL_SH_FS_BLIT_SWAP_COORDS);
+   compile_shader(dev, &result, build_blit_fs_shader(true, true), 0, &offset, GLOBAL_SH_FS_BLIT_ZSCALE_SWAP_COORDS);
+   compile_shader(dev, &result, build_ms_copy_fs_shader(false), 0, &offset, GLOBAL_SH_FS_COPY_MS);
+   compile_shader(dev, &result, build_ms_copy_fs_shader(true), 0, &offset, GLOBAL_SH_FS_COPY_MS_HALF);
    for (unsigned i = 0; i < 3; i++) {
-      compile_shader(dev, build_ms_resolve_fs_shader(2 << i), 0, &offset,
+      compile_shader(dev, &result, build_ms_resolve_fs_shader(2 << i), 0, &offset,
                      static_cast<enum global_shader>(GLOBAL_SH_FS_RESOLVE_MS2 + i));
    }
 
@@ -1680,30 +1696,32 @@ tu_init_clear_blit_shaders(struct tu_device *dev)
          VK_RESOLVE_MODE_MAX_BIT,
       };
       for (unsigned i = 0; i < ARRAY_SIZE(modes); i++) {
-         compile_shader(dev, build_ms_resolve_mode_fs_shader(modes[i], false), 0, &offset,
+         compile_shader(dev, &result, build_ms_resolve_mode_fs_shader(modes[i], false), 0, &offset,
                         static_cast<enum global_shader>(GLOBAL_SH_FS_RESOLVE_AVERAGE + i));
-         compile_shader(dev, build_ms_resolve_d24_fs_shader(modes[i]), 0, &offset,
+         compile_shader(dev, &result, build_ms_resolve_d24_fs_shader(modes[i]), 0, &offset,
                         static_cast<enum global_shader>(GLOBAL_SH_FS_RESOLVE_D24_AVERAGE + i));
       }
-      compile_shader(dev, build_ms_resolve_mode_fs_shader(VK_RESOLVE_MODE_MIN_BIT, true), 0,
+      compile_shader(dev, &result, build_ms_resolve_mode_fs_shader(VK_RESOLVE_MODE_MIN_BIT, true), 0,
                      &offset, GLOBAL_SH_FS_RESOLVE_MIN_UINT);
-      compile_shader(dev, build_ms_resolve_mode_fs_shader(VK_RESOLVE_MODE_MAX_BIT, true), 0,
+      compile_shader(dev, &result, build_ms_resolve_mode_fs_shader(VK_RESOLVE_MODE_MAX_BIT, true), 0,
                      &offset, GLOBAL_SH_FS_RESOLVE_MAX_UINT);
    }
 
    for (uint32_t num_rts = 0; num_rts <= MAX_RTS; num_rts++) {
-      compile_shader(dev, build_clear_fs_shader(num_rts), num_rts, &offset,
+      compile_shader(dev, &result, build_clear_fs_shader(num_rts), num_rts, &offset,
                      static_cast<enum global_shader>(GLOBAL_SH_FS_CLEAR0 + num_rts));
    }
 
    if (dev->vk.enabled_features.indirectMemoryToImageCopy) {
-      compile_shader(dev, build_copy_memory_indirect_vs_shader(), 2, &offset,
+      compile_shader(dev, &result, build_copy_memory_indirect_vs_shader(), 2, &offset,
                      GLOBAL_SH_VS_COPY_MEMORY_INDIRECT);
-      compile_shader(dev, build_copy_memory_indirect_fs_shader(false), 4,
+      compile_shader(dev, &result, build_copy_memory_indirect_fs_shader(false), 4,
                      &offset, GLOBAL_SH_FS_COPY_MEMORY_INDIRECT);
-      compile_shader(dev, build_copy_memory_indirect_fs_shader(true), 4,
+      compile_shader(dev, &result, build_copy_memory_indirect_fs_shader(true), 4,
                      &offset, GLOBAL_SH_FS_COPY_MEMORY_INDIRECT_UINT);
    }
+
+   return result;
 }
 
 void

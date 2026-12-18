@@ -18,7 +18,7 @@
 
 struct tu_rect2d_float;
 
-void tu_init_clear_blit_shaders(struct tu_device *dev);
+VkResult tu_init_clear_blit_shaders(struct tu_device *dev);
 
 void tu_destroy_clear_blit_shaders(struct tu_device *dev);
 
