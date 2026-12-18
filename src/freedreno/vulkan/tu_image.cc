@@ -276,13 +276,19 @@ tu_image_view_init(struct tu_device *device,
       args.chroma_offsets[1] = static_cast<enum fdl_chroma_location>(conversion->state.chroma_offsets[1]);
    }
 
-   if (astc_decode_mode && device->physical_device->info->chip >= 8) {
+   /* The decode mode only applies to non-sRGB ASTC views: an sRGB view always
+    * decodes narrow and must ignore it, and UNORM8 is invalid for ASTC HDR.
+    */
+   if (astc_decode_mode && device->physical_device->info->chip >= 8 &&
+       !util_format_is_srgb(args.format) &&
+       util_format_description(args.format)->layout == UTIL_FORMAT_LAYOUT_ASTC) {
       switch (astc_decode_mode->decodeMode) {
       case VK_FORMAT_E5B9G9R9_UFLOAT_PACK32:
          args.astc_decode_mode = FDL_ASTC_DECODE_E5B9G9R9;
          break;
       case VK_FORMAT_R8G8B8A8_UNORM:
-         args.astc_decode_mode = FDL_ASTC_DECODE_UNORM8;
+         if (!util_format_is_astc_hdr(args.format))
+            args.astc_decode_mode = FDL_ASTC_DECODE_UNORM8;
          break;
       default:
          break;
