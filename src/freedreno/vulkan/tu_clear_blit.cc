@@ -3356,10 +3356,15 @@ tu_image_view_copy_blit(struct fdl6_view *iview,
    fdl6_view_init<CHIP>(iview, &layout, &args, false);
 }
 
+/* Below A8XX, resolves keep the sRGB format: VK_KHR_maintenance10 is not
+ * exposed there, so the transfer function cannot be skipped.
+ */
+template <chip CHIP>
 static inline enum pipe_format
 tu_resolve_format(enum pipe_format format, bool apply_transfer_function)
 {
-   return apply_transfer_function ? format : util_format_linear(format);
+   return (CHIP < A8XX || apply_transfer_function) ? format
+                                                   : util_format_linear(format);
 }
 
 template<chip CHIP>
@@ -5235,9 +5240,9 @@ tu_CmdResolveImage2(VkCommandBuffer commandBuffer,
                      : vk_format_aspects(vk_src_format);
 
       const enum pipe_format src_format =
-         tu_resolve_format(tu_aspects_to_plane(vk_src_format, plane_aspects), apply_transfer_function);
+         tu_resolve_format<CHIP>(tu_aspects_to_plane(vk_src_format, plane_aspects), apply_transfer_function);
       const enum pipe_format dst_format =
-         tu_resolve_format(tu_aspects_to_plane(vk_dst_format, plane_aspects), apply_transfer_function);
+         tu_resolve_format<CHIP>(tu_aspects_to_plane(vk_dst_format, plane_aspects), apply_transfer_function);
 
       VkSampleCountFlagBits src_samples = static_cast<VkSampleCountFlagBits>(src_image->layout[plane].nr_samples);
 
@@ -5320,8 +5325,8 @@ resolve_sysmem(struct tu_cmd_buffer *cmd,
 
    trace_start_sysmem_resolve(&cmd->rp_trace, cs, cmd, vk_dst_format);
 
-   enum pipe_format src_format = tu_resolve_format(vk_format_to_pipe_format(vk_src_format), apply_transfer_function);
-   enum pipe_format dst_format = tu_resolve_format(vk_format_to_pipe_format(vk_dst_format), apply_transfer_function);
+   enum pipe_format src_format = tu_resolve_format<CHIP>(vk_format_to_pipe_format(vk_src_format), apply_transfer_function);
+   enum pipe_format dst_format = tu_resolve_format<CHIP>(vk_format_to_pipe_format(vk_dst_format), apply_transfer_function);
 
    bool src_separate_stencil =
       src_separate_ds && (vk_src_format == VK_FORMAT_S8_UINT || vk_dst_format == VK_FORMAT_S8_UINT);
@@ -6937,7 +6942,7 @@ tu_emit_blit(struct tu_cmd_buffer *cmd,
 
 template <chip CHIP>
 static bool
-blit_can_resolve(VkFormat format, bool apply_transfer_function)
+blit_can_resolve(VkFormat format)
 {
    const struct util_format_description *desc = vk_format_description(format);
 
@@ -6945,10 +6950,6 @@ blit_can_resolve(VkFormat format, bool apply_transfer_function)
     * normalized format can't be resolved that way.
     */
    if (vk_format_is_snorm(format))
-      return false;
-
-   /* Only A8XX+ can average in linear space, see event_blit_setup(). */
-   if (CHIP < A8XX && apply_transfer_function && vk_format_is_srgb(format))
       return false;
 
    /* can't do formats with larger channel sizes
@@ -7468,7 +7469,7 @@ tu_choose_gmem_layout(struct tu_cmd_buffer *cmd)
                subpass->depth_stencil_attachment.attachment :
                subpass->color_attachments[j].attachment;
          const struct tu_render_pass_attachment *resolve_att = &cmd->state.pass->attachments[a];
-         if (!blit_can_resolve<CHIP>(resolve_att->format, resolve_att->resolve_apply_transfer_function))
+         if (!blit_can_resolve<CHIP>(resolve_att->format))
             cmd->state.gmem_layout = TU_GMEM_LAYOUT_AVOID_CCU;
          if (tu_attachment_store_mismatched_mutability(cmd, a, gmem_a))
             cmd->state.gmem_layout = TU_GMEM_LAYOUT_AVOID_CCU;
@@ -7647,7 +7648,7 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
    bool mode_resolve = resolve && tu_ds_resolve_needs_shader<CHIP>(depth_mode, stencil_mode);
 
    bool use_fast_path = !unaligned && !mismatched_mutability && !resolve_d24s8_s8 && !mode_resolve &&
-                        (a == gmem_a || blit_can_resolve<CHIP>(dst->format, apply_transfer_function)) &&
+                        (a == gmem_a || blit_can_resolve<CHIP>(dst->format)) &&
                         (!cmd->state.pass->has_fdm || CHIP >= A7XX);
 
    bool fast_path_conditional = use_fast_path && cmd->state.pass->has_fdm;
@@ -7713,8 +7714,8 @@ tu_store_gmem_attachment(struct tu_cmd_buffer *cmd,
       dst_format = PIPE_FORMAT_Z32_FLOAT;
 
    if (resolve) {
-      src_format = tu_resolve_format(src_format, apply_transfer_function);
-      dst_format = tu_resolve_format(dst_format, apply_transfer_function);
+      src_format = tu_resolve_format<CHIP>(src_format, apply_transfer_function);
+      dst_format = tu_resolve_format<CHIP>(dst_format, apply_transfer_function);
    }
 
    if (mode_resolve) {
