@@ -758,12 +758,13 @@ tu_get_image_format_properties(
                         VK_IMAGE_USAGE_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR))) {
       sampleCounts |= VK_SAMPLE_COUNT_2_BIT | VK_SAMPLE_COUNT_4_BIT;
 
-      /* a7xx supports 8x MSAA except for 128-bit formats, and on a8xx
-       * except for D32_SFLOAT_S8_UINT.
+      /* a7xx supports 8x MSAA except for 128-bit formats. The A8XX MSAA
+       * render mode rules also leave out D32_SFLOAT_S8_UINT.
        */
       if (physical_device->info->chip >= A7XX &&
           vk_format_get_blocksizebits(info->format) <= 64 &&
           !(physical_device->info->chip >= A8XX &&
+            physical_device->instance->drirc.misc.a8xx_msaa_render_modes &&
             info->format == VK_FORMAT_D32_SFLOAT_S8_UINT))
          sampleCounts |= VK_SAMPLE_COUNT_8_BIT;
    }

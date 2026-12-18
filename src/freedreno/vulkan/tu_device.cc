@@ -2056,6 +2056,13 @@ tu_physical_device_init(struct tu_physical_device *device,
       if (!is_kgsl(instance))
          device->dev_info.quirks.QCTDD11454083_indexed_draw_degenerate_prims = false;
 
+      /* The A8XX MSAA render mode rules have not been validated on hardware. */
+      if (!instance->drirc.misc.a8xx_msaa_render_modes) {
+         device->dev_info.props.multi_subpass_msaa_no_input_requires_sysmem = false;
+         device->dev_info.props.msaa_input_d32s8_requires_gmem = false;
+         device->dev_info.props.msaa_8x_requires_sysmem = false;
+      }
+
       device->usable_gmem_size_gmem =
          fd6_calc_gmem_cache_offsets(&info, device->gmem_size,
                                      &device->config_gmem,
