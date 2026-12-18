@@ -5256,10 +5256,6 @@ tu_CmdResolveImage2(VkCommandBuffer commandBuffer,
             for (unsigned s = 0; s < step_count; s++)
                steps[s].aspects = VK_IMAGE_ASPECT_COLOR_BIT;
          }
-      } else if (plane_aspects == (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT) &&
-                 (region_aspects & plane_aspects) != plane_aspects) {
-         /* Only write the aspect the regions resolve. */
-         steps[0].aspects = region_aspects & plane_aspects;
       }
 
       for (unsigned step = 0; step < step_count; step++) {
