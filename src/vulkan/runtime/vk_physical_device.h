@@ -117,6 +117,13 @@ struct vk_physical_device {
     * expensive for objects that aren't hit.
     */
    const struct vk_pipeline_cache_object_ops *const *pipeline_cache_import_ops;
+
+   /** Vendor AHardwareBuffer usage bits requesting a compressed allocation
+    *
+    * Added to the usage reported through VkAndroidHardwareBufferUsageANDROID
+    * when no CPU access is implied. Zero adds nothing.
+    */
+   uint64_t ahb_vendor_usage_compressed;
 };
 
 VK_DEFINE_HANDLE_CASTS(vk_physical_device, base, VkPhysicalDevice,
