@@ -107,6 +107,8 @@ add_gpus([
 
 a6xx_base = GPUProps(
         has_cp_reg_write = True,
+        storage_16bit = True,
+        storage_8bit = True,
         has_8bpp_ubwc = True,
         has_gmem_fast_clear = True,
         has_hw_multiview = True,

@@ -1138,12 +1138,10 @@ write_buffer_descriptor_addr(const struct tu_device *device,
     * when 16-bit storage is supported. */
    assert(!info->props.has_isam_v || info->props.storage_16bit);
    /* Any configuration enabling 8-bit storage support will also provide 16-bit
-    * storage support and 16-bit descriptors capable of 32-bit isam loads. This
-    * indirectly ensures we won't need more than two descriptors for access of
-    * any size.
+    * storage support. Without isam.v there are three descriptors: 16-bit,
+    * 32-bit and 8-bit, in that order.
     */
-   assert(!info->props.storage_8bit || (info->props.storage_16bit &&
-                                       info->props.has_isam_v));
+   assert(!info->props.storage_8bit || info->props.storage_16bit);
 
    unsigned num_descriptors = 1 +
       COND(info->props.storage_16bit && !info->props.has_isam_v, 1) +

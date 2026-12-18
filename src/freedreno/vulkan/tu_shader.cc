@@ -1879,7 +1879,13 @@ lower_ssbo_descriptor_instr(nir_builder *b, nir_intrinsic_instr *intrin,
          nir_def_as_intrinsic(buffer);
       assert(bindless->intrinsic == nir_intrinsic_bindless_resource_ir3);
       nir_def *descriptor_idx = bindless->src[0].ssa;
-      descriptor_idx = nir_iadd_imm(b, descriptor_idx, 1);
+      bool is_8bit =
+         (intrin->intrinsic == nir_intrinsic_load_ssbo && intrin->def.bit_size == 8) ||
+         (intrin->intrinsic == nir_intrinsic_store_ssbo && intrin->src[0].ssa->bit_size == 8);
+      /* Without isam.v the 8-bit descriptor follows the 32-bit one. */
+      unsigned idx_offset =
+         is_8bit && !dev->physical_device->info->props.has_isam_v ? 2 : 1;
+      descriptor_idx = nir_iadd_imm(b, descriptor_idx, idx_offset);
       nir_def *new_buffer =
          nir_bindless_resource_ir3(b, 32, descriptor_idx,
                                    .desc_set = nir_intrinsic_desc_set(bindless),
