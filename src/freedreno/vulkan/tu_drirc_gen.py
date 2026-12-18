@@ -158,6 +158,9 @@ def declare_options():
         B("tu_sanitize_cube_coords", False,
           "On A8XX, replace cube map sampling directions that are infinite, NaN or zero with +Z, for games that hang the GPU with them",
           c_name="sanitize_cube_coords"),
+        B("tu_hw_vs_draw_params", False,
+          "On GPUs that support it, read the draw ID, base vertex and base instance in the VS from hardware, which turns every direct draw into an indirect one",
+          c_name="hw_vs_draw_params"),
 
         B("tu_enable_texel_buffer_emulation", False,
           "Emulate texel buffers to allow a higher limit for elements that is in line with what some D3D12 games expect",

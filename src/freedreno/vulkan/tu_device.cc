@@ -114,6 +114,8 @@ tu_physical_device_compiler_options_init(struct tu_physical_device *device,
       instance->drirc.misc.shuffle_uniform_probe;
    device->compiler_options.sanitize_cube_coords =
       instance->drirc.misc.sanitize_cube_coords;
+   device->compiler_options.hw_vs_draw_params =
+      device->info->props.has_hw_vs_draw_params;
 }
 
 static int
@@ -2071,6 +2073,12 @@ tu_physical_device_init(struct tu_physical_device *device,
       if (device->info->chip >= 8 &&
           !instance->drirc.misc.a8xx_prim_alloc_threshold)
          device->dev_info.props.prim_alloc_threshold = 0x7;
+
+      /* Hardware VS draw parameters turn every direct draw into an indirect
+       * one and have not run on hardware.
+       */
+      if (!instance->drirc.misc.hw_vs_draw_params)
+         device->dev_info.props.has_hw_vs_draw_params = false;
 
       device->usable_gmem_size_gmem =
          fd6_calc_gmem_cache_offsets(&info, device->gmem_size,

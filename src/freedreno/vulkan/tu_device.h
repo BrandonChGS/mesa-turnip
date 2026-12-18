@@ -192,7 +192,8 @@ struct tu_physical_device
       bool compute_round_robin : 1;
       bool shuffle_uniform_probe : 1;
       bool sanitize_cube_coords : 1;
-      uint32_t padding : 25;
+      bool hw_vs_draw_params : 1;
+      uint32_t padding : 24;
    } compiler_options;
 
    struct {

@@ -3088,7 +3088,7 @@ tu6_emit_vs(struct tu_cs *cs,
                   A6XX_VFD_CNTL_1_REGID4PRIMID(vs_primitiveid_regid) |
                   A6XX_VFD_CNTL_1_REGID4VIEWID(viewid_regid));
 
-   if (CHIP >= A8XX) {
+   if (CHIP >= A8XX && vs->compiler->info->props.has_hw_vs_draw_params) {
       tu_cs_emit_regs(cs, VFD_CNTL_DRAW_PARAMS(CHIP,
          .regid4drawid = ir3_find_sysval_regid(vs, SYSTEM_VALUE_DRAW_ID),
          .regid4basevertex = ir3_find_sysval_regid(vs, SYSTEM_VALUE_BASE_VERTEX),
