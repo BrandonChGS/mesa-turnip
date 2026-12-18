@@ -1629,6 +1629,11 @@ use_sysmem_rendering(struct tu_cmd_buffer *cmd,
       return true;
    }
 
+   if (cmd->device->physical_device->info->props.disable_gmem) {
+      cmd->state.rp.force_render_mode_reason = "GMEM unavailable on this GPU";
+      return true;
+   }
+
    const char *msaa_sysmem_reason = tu_msaa_sysmem_reason(cmd);
    if (msaa_sysmem_reason) {
       cmd->state.rp.force_render_mode_reason = msaa_sysmem_reason;
