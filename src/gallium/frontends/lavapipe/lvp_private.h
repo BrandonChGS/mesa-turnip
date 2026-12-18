@@ -314,14 +314,25 @@ lvp_is_compressed_format_emulated(VkFormat format) {
    const struct util_format_description *desc =
       vk_format_description(format);
 
+   /* FIXME: for non-mutable images it should be always possible to use
+    * emulation. However, this fails vk cts (I believe just because the
+    * cpu decode and jit sampling decode do not give bit-identical results
+    * due to rounding differences).
+    */
    switch (desc->layout) {
    case UTIL_FORMAT_LAYOUT_ASTC:
       return vk_texcompress_astc_emulation_format(format) != VK_FORMAT_UNDEFINED;
    case UTIL_FORMAT_LAYOUT_ETC:
-   case UTIL_FORMAT_LAYOUT_S3TC:
-   case UTIL_FORMAT_LAYOUT_RGTC:
-   case UTIL_FORMAT_LAYOUT_BPTC:
+      /* for some can't actually do mutable properly (groups with unorm/snorm) */
       return true;
+   case UTIL_FORMAT_LAYOUT_S3TC:
+      return true;
+   case UTIL_FORMAT_LAYOUT_RGTC:
+      /* these can't work with mutable (due to different snorm/unorm decode) */
+      return false;
+   case UTIL_FORMAT_LAYOUT_BPTC:
+      return !((desc->format == PIPE_FORMAT_BPTC_RGB_FLOAT) ||
+              (desc->format == PIPE_FORMAT_BPTC_RGB_UFLOAT));
    default:
       return false;
    }
@@ -813,6 +824,14 @@ lvp_texcompress_bc_emulation_format(VkFormat format)
    if (format == VK_FORMAT_BC6H_UFLOAT_BLOCK ||
        format == VK_FORMAT_BC6H_SFLOAT_BLOCK)
       return VK_FORMAT_R16G16B16A16_SFLOAT;
+   else if (format == VK_FORMAT_BC4_UNORM_BLOCK)
+      return VK_FORMAT_R8_UNORM;
+   else if (format == VK_FORMAT_BC4_SNORM_BLOCK)
+      return VK_FORMAT_R8_SNORM;
+   else if (format == VK_FORMAT_BC5_UNORM_BLOCK)
+      return VK_FORMAT_R8G8_UNORM;
+   else if (format == VK_FORMAT_BC5_SNORM_BLOCK)
+      return VK_FORMAT_R8G8_SNORM;
 
    if (desc->is_snorm)
       return VK_FORMAT_R8G8B8A8_SNORM;

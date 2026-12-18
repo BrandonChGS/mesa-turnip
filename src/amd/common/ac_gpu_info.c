@@ -50,7 +50,7 @@ static intptr_t readlink(const char *path, char *buf, size_t bufsiz)
 static char *
 drmGetFormatModifierName(uint64_t modifier)
 {
-   return NULL;
+   return strdup("");
 }
 #else
 #include <xf86drm.h>
@@ -1131,20 +1131,27 @@ void ac_fill_feature_info(struct radeon_info *info, const struct drm_amdgpu_info
     * - GFX6-8: sparse is supported through the PRT aperture
     * - GFX9+: sparse is supported through the PRT page table entry flag
     * Tiling support:
-    * - GFX6: no sparse-specific tiling modes (thus unaligned mip size)
-    * - GFX7+: standard block size for 2D images, non-standard for 3D images
+    * - GFX6: no sparse-specific tiling modes, aligned mip size is required
+    * - GFX7+: supports PRT tiling modes and unaligned mip size,
+    *          standard block size for 2D images, non-standard for 3D images
     * - GFX9+: standard block size for 2D and 3D images
     *
-    * TODO: figure out VK CTS test failures on GFX6 and GFX7-8 APUs.
+    * TODO: figure out VK CTS hangs on Stoney CI before enabling sparse on GFX7-8 APUs.
     */
-   info->has_sparse = info->gfx_level >= GFX7 &&
-                      info->family != CHIP_STONEY &&
+   info->has_sparse = info->family != CHIP_STONEY &&
                       info->family != CHIP_CARRIZO &&
                       info->family != CHIP_KABINI &&
                       info->family != CHIP_KAVERI;
    info->has_sparse_image_3d = info->gfx_level >= GFX7;
    info->has_sparse_image_standard_3d = info->gfx_level >= GFX9;
    info->has_sparse_unaligned_mip_size = info->gfx_level >= GFX7;
+
+   /* Fiji triggers VM faults when rendering to unmapped parts of a sparse image.
+    * Observed in the following test:
+    * dEQP-VK.sparse_resources.shader_intrinsics.2d_array_sparse_fetch.r16.503_137_3
+    * (and other tests in the same group)
+    */
+   info->has_sparse_render_vmfault_bug = info->family == CHIP_FIJI;
 
    info->has_tmz_support = device_info->ids_flags & AMDGPU_IDS_FLAGS_TMZ;
 
@@ -1236,6 +1243,9 @@ void ac_fill_feature_info(struct radeon_info *info, const struct drm_amdgpu_info
       info->has_set_context_pairs_packed = true;
       info->has_set_sh_pairs_packed = info->has_kernelq_reg_shadowing;
    }
+
+   /* AMDGPU allows to attach a syncobj to a VA operation. */
+   info->has_vm_timeline_syncobj_out = info->drm_minor >= 64;
 }
 
 void ac_fill_hw_info(struct radeon_info *info, const struct drm_amdgpu_info_device *device_info)
@@ -2620,8 +2630,25 @@ static uint16_t get_task_num_entries(enum radeon_family fam)
    }
 }
 
-void ac_get_task_info(const struct radeon_info *info,
-                      struct ac_task_info *task_info)
+void
+ac_get_task_info_layout(uint16_t num_entries, uint32_t payload_entry_size,
+                        struct ac_task_info *task_info)
+{
+   assert(util_is_power_of_two_nonzero(num_entries));
+
+   const uint32_t draw_ring_bytes = num_entries * AC_TASK_DRAW_ENTRY_BYTES;
+   const uint32_t payload_ring_bytes = num_entries * payload_entry_size;
+
+   /* Ensure that the addresses of each ring are 256 byte aligned. */
+   task_info->payload_entry_size = payload_entry_size;
+   task_info->num_entries = num_entries;
+   task_info->draw_ring_offset = align(AC_TASK_CTRLBUF_BYTES, 256);
+   task_info->payload_ring_offset = align(task_info->draw_ring_offset + draw_ring_bytes, 256);
+   task_info->bo_size_bytes = task_info->payload_ring_offset + payload_ring_bytes;
+}
+
+void
+ac_get_task_info(const struct radeon_info *info, struct ac_task_info *task_info)
 {
    /* Size of each payload entry in the task payload ring.
     * Spec requires minimum 16K bytes.
@@ -2658,15 +2685,8 @@ void ac_get_task_info(const struct radeon_info *info,
     */
    const uint32_t payload_entry_size = 16384 + AMD_MEMCHANNEL_INTERLEAVE_BYTES;
    const uint16_t num_entries = get_task_num_entries(info->family);
-   const uint32_t draw_ring_bytes = num_entries * AC_TASK_DRAW_ENTRY_BYTES;
-   const uint32_t payload_ring_bytes = num_entries * payload_entry_size;
 
-   /* Ensure that the addresses of each ring are 256 byte aligned. */
-   task_info->payload_entry_size = payload_entry_size;
-   task_info->num_entries = num_entries;
-   task_info->draw_ring_offset = align(AC_TASK_CTRLBUF_BYTES, 256);
-   task_info->payload_ring_offset = align(task_info->draw_ring_offset + draw_ring_bytes, 256);
-   task_info->bo_size_bytes = task_info->payload_ring_offset + payload_ring_bytes;
+   ac_get_task_info_layout(num_entries, payload_entry_size, task_info);
 }
 
 uint32_t ac_memory_ops_per_clock(uint32_t vram_type)

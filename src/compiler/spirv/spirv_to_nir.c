@@ -45,6 +45,7 @@ static const struct spirv_capabilities implemented_capabilities = {
    .AtomicStorage = true,
    .BFloat16CooperativeMatrixKHR = true,
    .BFloat16DotProductKHR = true,
+   .BFloat16MulAddQCOM = true,
    .BFloat16TypeKHR = true,
    .BitInstructions = true,
    .ClipDistance = true,
@@ -5609,8 +5610,8 @@ vtn_handle_execution_mode(struct vtn_builder *b, struct vtn_value *entry_point,
       break;
 
    case SpvExecutionModeQuadDerivativesKHR:
-      vtn_assert(b->shader->info.stage == MESA_SHADER_FRAGMENT);
-      b->shader->info.fs.quad_derivatives = true;
+      if (b->shader->info.stage == MESA_SHADER_FRAGMENT)
+         b->shader->info.fs.quad_derivatives = true;
       break;
 
    case SpvExecutionModeCoalescingAMDX:
@@ -6627,6 +6628,7 @@ vtn_handle_body_instruction(struct vtn_builder *b, SpvOp opcode,
    case SpvOpFDot2MixAcc32VALVE:
    case SpvOpFDot2MixAcc16VALVE:
    case SpvOpFDot4MixAcc32VALVE:
+   case SpvOpBFloat16MulAddQCOM:
       vtn_handle_alu(b, opcode, w, count);
       break;
 

@@ -168,8 +168,15 @@ def add_fabs_fneg(pattern, replacements, commutative = True):
 
 # Convenience function for use in replacement patterns that need to know
 # a->bit_size as a contant value in the replacement.
-def bit_size(a):
+def get_bit_size(a):
     return ('bit_count', ('ior', a, -1))
+
+def get_intmin(x):
+    return ('ineg', ('ishl', 1, ('iadd', get_bit_size(x), -1)))
+
+def get_intmax(x):
+    # Don't use bfm because it won't work when x is 64-bit.
+    return ('iadd', ('ishl', 1, ('iadd', get_bit_size(x), -1)), -1)
 
 optimize_fcanonicalize = [
    # Eliminate all fcanonicalize if we are not required to flush denormals.
@@ -509,9 +516,24 @@ optimizations.extend([
    (('sdot_2x16_iadd_sat', a, b, c), ('iadd_sat', sdot_2x16_a_b, c), '!options->has_dot_2x16'),
 ])
 
-# Canonicalize shift counts.
+# Canonicalize shift counts (and the other sources that get masked by the bit
+# size, see nir_opcodes.py).  Shift counts make a lot more sense as (e.g.) a
+# positive 9 than a -23, and drivers can fold those immediates better.  We can
+# also drop additions of constant multiples of the bit size to them (such as
+# subtracting a variable from the bit size, common in some lowerings).  We only
+# handle constants in that case rather than using nir_def_num_lsb_zero() to find
+# variable multiples, since that's expensive and the constant case is the one
+# that comes up in practice.
+#
+# Note that bitz/bitnz are not included, since they get created by
+# algebraic_late, and their counts should be canonical already.
 for op in ['ishr', 'ushr', 'ishl', 'urol', 'uror']:
-    optimizations.append(((op, a, '#b(uint)'), (op, a, ('iand', b, ('iadd', bit_size(a), -1))), when('b >= a->bit_size')))
+    optimizations.extend([
+        ((op, a, '#b(uint)'), (op, a, ('iand', b, ('iadd', get_bit_size(a), -1))),
+         when('b >= a->bit_size')),
+        ((op, a, ('iadd', '#b(uint)', c)), (op, a, c),
+         when('(b & (a->bit_size - 1)) == 0')),
+    ])
 
 optimizations.extend([
     (('bfm', '#a(uint)', b), ('bfm', ('iand', a, 31), b), when('a >= 32')),
@@ -520,6 +542,19 @@ optimizations.extend([
     (('ibfe', a, b, '#c(uint)'), ('ibfe', a, b, ('iand', c, 31)), when('c >= 32')),
     (('ubfe', a, '#b(uint)', c), ('ubfe', a, ('iand', b, 31), c), when('b >= 32')),
     (('ubfe', a, b, '#c(uint)'), ('ubfe', a, b, ('iand', c, 31)), when('c >= 32')),
+    (('shfr', a, b, '#c(uint)'), ('shfr', a, b, ('iand', c, 31)), when('c >= 32')),
+    (('bfm', ('iadd', '#a(uint)', b), c), ('bfm', b, c), when('(a & 31) == 0')),
+    (('bfm', a, ('iadd', '#b(uint)', c)), ('bfm', a, c), when('(b & 31) == 0')),
+    (('ibfe', a, ('iadd', '#b(uint)', c), d),
+     ('ibfe', a, c, d), when('(b & 31) == 0')),
+    (('ibfe', a, b, ('iadd', '#c(uint)', d)),
+     ('ibfe', a, b, d), when('(c & 31) == 0')),
+    (('ubfe', a, ('iadd', '#b(uint)', c), d),
+     ('ubfe', a, c, d), when('(b & 31) == 0')),
+    (('ubfe', a, b, ('iadd', '#c(uint)', d)),
+     ('ubfe', a, b, d), when('(c & 31) == 0')),
+    (('shfr', a, b, ('iadd', '#c(uint)', d)),
+     ('shfr', a, b, d), when('(c & 31) == 0')),
 ])
 
 # Float sizes
@@ -1911,22 +1946,18 @@ optimizations.extend([
    (('bcsel', ('ine', b, 0), ('ushr', a, b), a), ('ushr', a, b)),
    (('bcsel', ('ine', b, 0), ('ishr', a, b), a), ('ishr', a, b)),
    (('bcsel', ('ine', b, 0), ('ishl', a, b), a), ('ishl', a, b)),
-   (('ior', ('ishl@16', a, b), ('ushr@16', a, ('iadd', 16, ('ineg', b)))), ('urol', a, b), 'options->has_rotate16'),
-   (('ior', ('ishl@16', a, b), ('ushr@16', a, ('isub', 16, b))), ('urol', a, b), 'options->has_rotate16'),
-   (('ior', ('ishl@32', a, b), ('ushr@32', a, ('iadd', 32, ('ineg', b)))), ('urol', a, b), 'options->has_rotate32'),
-   (('ior', ('ishl@32', a, b), ('ushr@32', a, ('isub', 32, b))), ('urol', a, b), 'options->has_rotate32'),
-   (('ior', ('ushr@16', a, b), ('ishl@16', a, ('iadd', 16, ('ineg', b)))), ('uror', a, b), 'options->has_rotate16'),
-   (('ior', ('ushr@16', a, b), ('ishl@16', a, ('isub', 16, b))), ('uror', a, b), 'options->has_rotate16'),
-   (('ior', ('ushr@32', a, b), ('ishl@32', a, ('iadd', 32, ('ineg', b)))), ('uror', a, b), 'options->has_rotate32'),
-   (('ior', ('ushr@32', a, b), ('ishl@32', a, ('isub', 32, b))), ('uror', a, b), 'options->has_rotate32'),
-   (('urol@8',  a, b), ('ior', ('ishl', a, b), ('ushr', a, ('isub',  8, b))), '!options->has_rotate8'),
-   (('urol@16', a, b), ('ior', ('ishl', a, b), ('ushr', a, ('isub', 16, b))), '!options->has_rotate16'),
-   (('urol@32', a, b), ('ior', ('ishl', a, b), ('ushr', a, ('isub', 32, b))), '!options->has_rotate32'),
-   (('urol@64', a, b), ('ior', ('ishl', a, b), ('ushr', a, ('isub', 64, b)))),
-   (('uror@8',  a, b), ('ior', ('ushr', a, b), ('ishl', a, ('isub',  8, b))), '!options->has_rotate8'),
-   (('uror@16', a, b), ('ior', ('ushr', a, b), ('ishl', a, ('isub', 16, b))), '!options->has_rotate16'),
-   (('uror@32', a, b), ('ior', ('ushr', a, b), ('ishl', a, ('isub', 32, b))), '!options->has_rotate32'),
-   (('uror@64', a, b), ('ior', ('ushr', a, b), ('ishl', a, ('isub', 64, b)))),
+   (('ior', ('ishl@16', a, b), ('ushr@16', a, ('ineg', b))), ('urol', a, b), 'options->has_rotate16'),
+   (('ior', ('ishl@32', a, b), ('ushr@32', a, ('ineg', b))), ('urol', a, b), 'options->has_rotate32'),
+   (('ior', ('ushr@16', a, b), ('ishl@16', a, ('ineg', b))), ('uror', a, b), 'options->has_rotate16'),
+   (('ior', ('ushr@32', a, b), ('ishl@32', a, ('ineg', b))), ('uror', a, b), 'options->has_rotate32'),
+   (('urol@8',  a, b), ('ior', ('ishl', a, b), ('ushr', a, ('ineg', b))), '!options->has_rotate8'),
+   (('urol@16', a, b), ('ior', ('ishl', a, b), ('ushr', a, ('ineg', b))), '!options->has_rotate16'),
+   (('urol@32', a, b), ('ior', ('ishl', a, b), ('ushr', a, ('ineg', b))), '!options->has_rotate32'),
+   (('urol@64', a, b), ('ior', ('ishl', a, b), ('ushr', a, ('ineg', b)))),
+   (('uror@8',  a, b), ('ior', ('ushr', a, b), ('ishl', a, ('ineg', b))), '!options->has_rotate8'),
+   (('uror@16', a, b), ('ior', ('ushr', a, b), ('ishl', a, ('ineg', b))), '!options->has_rotate16'),
+   (('uror@32', a, b), ('ior', ('ushr', a, b), ('ishl', a, ('ineg', b))), '!options->has_rotate32'),
+   (('uror@64', a, b), ('ior', ('ushr', a, b), ('ishl', a, ('ineg', b)))),
 
    (('bitfield_select', 0xff000000, ('ishl', 'b@32', 24), ('ushr', a, 8)), ('shfr', b, a, 8), 'options->has_shfr32'),
    (('bitfield_select', 0xffff0000, ('ishl', 'b@32', 16), ('extract_u16', a, 1)), ('shfr', b, a, 16), 'options->has_shfr32'),
@@ -1937,9 +1968,9 @@ optimizations.extend([
    (('ior', ('ishl', 'b@32', 24), ('ushr', a, 8)), ('shfr', b, a, 8), 'options->has_shfr32'),
    (('ior', ('ishl', 'b@32', 16), ('extract_u16', a, 1)), ('shfr', b, a, 16), 'options->has_shfr32'),
    (('ior', ('ishl', 'b@32', 8), ('extract_u8', a, 3)), ('shfr', b, a, 24), 'options->has_shfr32'),
-   (('bcsel', ('ieq', ('iand', c, 0x1f), 0), a, ('ior', ('ishl', 'b@32', ('iadd', 32, ('ineg', c))), ('ushr@32', a, c))), ('shfr', b, a, c), 'options->has_shfr32'),
-   (('bcsel', ('ine', ('iand', c, 0x1f), 0), ('ior', ('ishl', 'b@32', ('iadd', 32, ('ineg', c))), ('ushr@32', a, c)), a), ('shfr', b, a, c), 'options->has_shfr32'),
-   (('ior', ('ishl', 'a@32', ('iadd', 32, ('ineg', b))), ('ushr@32', a, b)), ('shfr', a, a, b), 'options->has_shfr32 && !options->has_rotate32'),
+   (('bcsel', ('ieq', ('iand', c, 0x1f), 0), a, ('ior', ('ishl', 'b@32', ('ineg', c)), ('ushr@32', a, c))), ('shfr', b, a, c), 'options->has_shfr32'),
+   (('bcsel', ('ine', ('iand', c, 0x1f), 0), ('ior', ('ishl', 'b@32', ('ineg', c)), ('ushr@32', a, c)), a), ('shfr', b, a, c), 'options->has_shfr32'),
+   (('ior', ('ishl', 'a@32', ('ineg', b)), ('ushr@32', a, b)), ('shfr', a, a, b), 'options->has_shfr32 && !options->has_rotate32'),
 
    # bfi(X, a, b) = (b & ~X) | (a & X)
    # If X = ~0: (b & 0) | (a & 0xffffffff) = a
@@ -2788,36 +2819,14 @@ optimizations.extend([
    (('ibfe', ('iadd', -128, ('extract_u8', a, b)), 0, 9), ('iadd', -128, ('extract_u8', a, b))),
 
    (('ifind_msb', 'value'),
-    ('ufind_msb', ('bcsel', ('ilt', 'value', 0), ('inot', 'value'), 'value')),
-    'options->lower_ifind_msb && !options->has_find_msb_rev && !options->has_uclz'),
+    ('ufind_msb', ('ixor', 'value', ('ishr', 'value', 31))),
+    'options->lower_ifind_msb && !options->has_find_msb_rev'),
 
    (('ifind_msb', 'value'),
     ('bcsel', ('ige', ('ifind_msb_rev', 'value'), 0),
      ('isub', 31, ('ifind_msb_rev', 'value')),
      ('ifind_msb_rev', 'value')),
     'options->lower_ifind_msb && options->has_find_msb_rev'),
-
-   # uclz of an absolute value source almost always does the right thing.
-   # There are a couple problem values:
-   #
-   # * 0x80000000.  Since abs(0x80000000) == 0x80000000, uclz returns 0.
-   #   However, findMSB(int(0x80000000)) == 30.
-   #
-   # * 0xffffffff.  Since abs(0xffffffff) == 1, uclz returns 31.  Section 8.8
-   #   (Integer Functions) of the GLSL 4.50 spec says:
-   #
-   #    For a value of zero or negative one, -1 will be returned.
-   #
-   # * Negative powers of two.  uclz(abs(-(1<<x))) returns x, but
-   #   findMSB(-(1<<x)) should return x-1.
-   #
-   # For all negative number cases, including 0x80000000 and 0xffffffff, the
-   # correct value is obtained from uclz if instead of negating the (already
-   # negative) value the logical-not is used.  A conditional logical-not can
-   # be achieved by (x ^ (x >> 31)).
-   (('ifind_msb', 'value'),
-    ('isub', 31, ('uclz', ('ixor', 'value', ('ishr', 'value', 31)))),
-    'options->lower_ifind_msb && options->has_uclz'),
 
    (('ufind_msb', 'value@32'),
     ('bcsel', ('ige', ('ufind_msb_rev', 'value'), 0),
@@ -2829,18 +2838,42 @@ optimizations.extend([
     ('isub', 31, ('uclz', 'value')),
     'options->lower_ufind_msb && options->has_uclz'),
 
+   # Similar to http://graphics.stanford.edu/~seander/bithacks.html#ZerosOnRightFloatCast
+   # - use floating point convert (without rounding)
+   # - extract the exponent
+   # - adjust for exponent bias
+   # - imax to ensure that ufind_msb(0) is -1
+   (('ufind_msb', 'value@32'),
+    ('imax', -1, ('iadd', ('ushr', ('u2f32', ('bcsel', ('uge', 'value', 0x100), ('iand', 'value', ~0xff), 'value')), 23), -0x7f)),
+    'options->lower_ufind_msb && !options->has_uclz && !options->has_find_msb_rev'),
+
+   # Optimize the case where the ufind_msb above was a lowered find_lsb
+   # Because a & -a is a single bit, the rounding prevention is not needed.
+   (('bcsel', ('uge', ('iand', a, ('ineg', a)), '#b(uint)'), ('iand', ('iand', a, ('ineg', a)), ('#c(uint)')), ('iand', a, ('ineg', a))),
+    ('iand', a, ('ineg', a)),
+    when('b > (~c & u_uintN_max(a->bit_size))')),
+
    (('uclz', a), ('umin', 32, ('ufind_msb_rev', a)), '!options->has_uclz && options->has_find_msb_rev'),
 
    (('find_lsb', 'value@64'),
     ('ufind_msb', ('iand', 'value', ('ineg', 'value'))),
     'options->lower_find_lsb'),
 
+   # Widen before reversing, so that the lowest bit lands in bit 31.  (64-bit
+   # values were handled above.)
+   (('find_lsb', 'value'),
+    ('ufind_msb_rev', ('bitfield_reverse', ('u2u32', 'value'))),
+    'options->lower_find_lsb && options->has_find_msb_rev && !options->lower_bitfield_reverse'),
+
    (('find_lsb', 'value'),
     ('ufind_msb', ('u2u32', ('iand', 'value', ('ineg', 'value')))),
     'options->lower_find_lsb'),
 
+   # Shift the field to the top of the value, then arithmetic-shift it back
+   # down.
    (('extract_i8', a, 'b@32'),
-    ('ishr', ('ishl', a, ('imul', ('isub', 3, b), 8)), 24),
+    ('ishr', ('ishl', a, ('isub', ('iadd', get_bit_size(a), -8), ('imul', b, 8))),
+     ('iadd', get_bit_size(a), -8)),
     'options->lower_extract_byte'),
 
    (('extract_u8', a, 'b@32'),
@@ -2848,7 +2881,8 @@ optimizations.extend([
     'options->lower_extract_byte'),
 
    (('extract_i16', a, 'b@32'),
-    ('ishr', ('ishl', a, ('imul', ('isub', 1, b), 16)), 16),
+    ('ishr', ('ishl', a, ('isub', ('iadd', get_bit_size(a), -16), ('imul', b, 16))),
+     ('iadd', get_bit_size(a), -16)),
     'options->lower_extract_word'),
 
    (('extract_u16', a, 'b@32'),
@@ -3104,20 +3138,14 @@ for bit_size in [8, 16, 32, 64]:
       (('bcsel', ('uge', a, b), (add, a, ('ineg', b)), 0), ('usub_sat', a, b), cond),
    ]
 
-# bit_size dependent lowerings
-for bit_size in [8, 16, 32, 64]:
-   # convenience constants
-   intmax = (1 << (bit_size - 1)) - 1
-   intmin = 1 << (bit_size - 1)
-
-   optimizations += [
-      (('iadd_sat@' + str(bit_size), a, b),
-       ('bcsel', ('ige', b, 1), ('bcsel', ('ilt', ('iadd', a, b), a), intmax, ('iadd', a, b)),
-                                ('bcsel', ('ilt', a, ('iadd', a, b)), intmin, ('iadd', a, b))), 'options->lower_iadd_sat'),
-      (('isub_sat@' + str(bit_size), a, b),
-       ('bcsel', ('ilt', b, 0), ('bcsel', ('ilt', ('isub', a, b), a), intmax, ('isub', a, b)),
-                                ('bcsel', ('ilt', a, ('isub', a, b)), intmin, ('isub', a, b))), 'options->lower_iadd_sat'),
-   ]
+optimizations += [
+    (('iadd_sat', a, b),
+     ('bcsel', ('ige', b, 1), ('bcsel', ('ilt', ('iadd', a, b), a), get_intmax(a), ('iadd', a, b)),
+                              ('bcsel', ('ilt', a, ('iadd', a, b)), get_intmin(a), ('iadd', a, b))), 'options->lower_iadd_sat'),
+    (('isub_sat', a, b),
+     ('bcsel', ('ilt', b, 0), ('bcsel', ('ilt', ('isub', a, b), a), get_intmax(a), ('isub', a, b)),
+                              ('bcsel', ('ilt', a, ('isub', a, b)), get_intmin(a), ('isub', a, b))), 'options->lower_iadd_sat'),
+]
 
 invert = OrderedDict([('feq', 'fneu'), ('fneu', 'feq')])
 
@@ -3612,8 +3640,8 @@ optimizations += [
    # 'al * bl': If either 'al' or 'bl' is zero, return zero.
    (('umul_16x16', '#a(is_lower_half_zero)', 'b'), (0)),
    # '(al * bh) << 16 + c': If either 'al' or 'bh' is zero, return 'c'.
-   (('imadsh_mix16', '#a@32(is_lower_half_zero)', 'b@32', 'c@32'), ('c')),
-   (('imadsh_mix16', 'a@32', '#b@32(is_upper_half_zero)', 'c@32'), ('c')),
+   (('imadsh_mix16_ir3', '#a@32(is_lower_half_zero)', 'b@32', 'c@32'), ('c')),
+   (('imadsh_mix16_ir3', 'a@32', '#b@32(is_upper_half_zero)', 'c@32'), ('c')),
 ]
 
 # These kinds of sequences can occur after nir_opt_peephole_select.
@@ -3648,7 +3676,7 @@ for op in ['fpow']:
         (('bcsel', a, (op, b, c), (op + '(is_used_once)', d, c)), (op, ('bcsel', a, b, d), c)),
     ]
 
-for op in ['frcp', 'frsq', 'fsqrt', 'fexp2', 'flog2', 'fsign', 'fsin', 'fcos', 'fsin_normalized_2_pi', 'fcos_normalized_2_pi', 'fsin_mdg', 'fcos_mdg', 'fsin_agx', 'fneg', 'fabs', 'fsign', 'fcanonicalize']:
+for op in ['frcp', 'frsq', 'fsqrt', 'fexp2', 'flog2', 'fsign', 'fsin', 'fcos', 'fsin_normalized_2_pi', 'fcos_normalized_2_pi', 'fsin_mdg', 'fcos_mdg', 'fsin_agx', 'fsin_pi_etna', 'fcos_pi_etna', 'fsin_half_pi_etna', 'fcos_half_pi_etna', 'fneg', 'fabs', 'fsign', 'fcanonicalize']:
     optimizations += [
         (('bcsel', c, (op + '(is_used_once)', a), (op + '(is_used_once)', b)), (op, ('bcsel', c, a, b))),
     ]
@@ -3926,7 +3954,7 @@ for int_sz in (8, 16, 32):
     # represent these values for upto 32 bits.
     uintmax = float((1 << int_sz) - 1)
     intmax = float((1 << (int_sz - 1)) - 1)
-    intmin = float(1 << (int_sz - 1))
+    intmin = -float(1 << (int_sz - 1))
 
     # Don't generate patterns that try to emit saturating conversion from
     # 64-bit float to 8-bit integer. These are generally not supported by any
@@ -3941,7 +3969,7 @@ for int_sz in (8, 16, 32):
             late_optimizations.extend([
                 # This requires is_a_number because f2i_sat(NaN) is zero, but
                 # fmax(intmin, NaN) is intmin.
-                ((f'f2i{int_sz}', ('fmax', f'a@{float_sz}(is_a_number)', intmin)), (f'f2i{int_sz}_sat', a), 'options->has_f2i_sat', TestStatus.UNSUPPORTED), # all inputs skipped
+                ((f'f2i{int_sz}', ('fmax', f'a@{float_sz}(is_a_number)', intmin)), (f'f2i{int_sz}_sat', a), 'options->has_f2i_sat'),
 
                 ((f'f2i{int_sz}', ('fmin', f'a@{float_sz}(is_a_number)', intmax)), (f'f2i{int_sz}_sat', a), 'options->has_f2i_sat'),
                 ((f'f2u{int_sz}', ('fmin', f'a@{float_sz}(is_a_number)', uintmax)), (f'f2u{int_sz}_sat', a), 'options->has_f2u_sat'),

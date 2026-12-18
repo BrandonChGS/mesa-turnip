@@ -999,19 +999,6 @@ jay_inst_is_unordered(const struct intel_device_info *devinfo,
            (I->type == JAY_TYPE_F64 || jay_src_type(I, 0) == JAY_TYPE_F64));
 }
 
-/*
- * Returns whether an instruction contains cross-lane access.
- */
-static inline bool
-jay_is_shuffle_like(const jay_inst *I)
-{
-   return I->op == JAY_OPCODE_SHUFFLE ||
-          I->op == JAY_OPCODE_QUAD_SWIZZLE ||
-          I->op == JAY_OPCODE_BROADCAST_IMM ||
-          I->op == JAY_OPCODE_MOV_INDIRECT ||
-          I->op == JAY_OPCODE_MOVI;
-}
-
 static inline bool
 jay_clobbers_address_reg(const jay_inst *I)
 {
@@ -1882,7 +1869,7 @@ jay_def_to_footprint(jay_function *func,
          unsigned split = I->simd_split, offs = I->simd_offs;
 
          /* Cross-lane access needs to wait on the whole subgroup */
-         if (jay_is_shuffle_like(I)) {
+         if (jay_opcode_infos[I->op].shuffle) {
             split = 0;
             offs = 0;
          }

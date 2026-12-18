@@ -1848,7 +1848,7 @@ radv_get_dst_stage_flags2(const VkPipelineStageFlags2 dst_stage_mask)
    return radv_cleanup_stage_flags2(stage_mask);
 }
 
-static void
+void
 radv_gang_barrier(struct radv_cmd_buffer *cmd_buffer, VkPipelineStageFlags2 src_stage_mask,
                   VkPipelineStageFlags2 dst_stage_mask)
 {
@@ -5191,7 +5191,7 @@ radv_gfx6_emit_fb_color_state(struct radv_cmd_buffer *cmd_buffer, int index, con
 
 static void
 radv_update_zrange_precision(struct radv_cmd_buffer *cmd_buffer, const struct radv_ds_buffer_info *ds,
-                             const struct radv_image_view *iview, bool requires_cond_exec)
+                             const struct radv_image_view *iview, bool requires_cond_exec, bool explicit_value)
 {
    struct radv_device *device = radv_cmd_buffer_device(cmd_buffer);
    const struct radv_physical_device *pdev = radv_device_physical(device);
@@ -5220,6 +5220,8 @@ radv_update_zrange_precision(struct radv_cmd_buffer *cmd_buffer, const struct ra
 
       ac_emit_cp_cond_exec(cmd_buffer->cs->b, pdev->info.gfx_level, va, 3 /* SET_CONTEXT_REG size */,
                            cmd_buffer->state.cond_render.enabled);
+   } else {
+      db_z_info |= S_028040_ZRANGE_PRECISION(explicit_value);
    }
 
    radeon_begin_predicate(cmd_buffer->cs, cmd_buffer->state.cond_render.enabled);
@@ -5445,7 +5447,7 @@ radv_gfx6_emit_fb_ds_state(struct radv_cmd_buffer *cmd_buffer, const struct radv
    radeon_end();
 
    /* Update the ZRANGE_PRECISION value for the TC-compat bug. */
-   radv_update_zrange_precision(cmd_buffer, ds, iview, true);
+   radv_update_zrange_precision(cmd_buffer, ds, iview, true, false);
 }
 
 static void
@@ -5551,11 +5553,10 @@ radv_update_bound_fast_clear_ds(struct radv_cmd_buffer *cmd_buffer, const struct
 
    radeon_end();
 
-   /* Update the ZRANGE_PRECISION value for the TC-compat bug. This is
-    * only needed when clearing Z to 0.0.
-    */
-   if ((aspects & VK_IMAGE_ASPECT_DEPTH_BIT) && ds_clear_value.depth == 0.0) {
-      radv_update_zrange_precision(cmd_buffer, &cmd_buffer->state.render.ds_att.ds, iview, false);
+   /* Update the ZRANGE_PRECISION value for the TC-compat bug. */
+   if (aspects & VK_IMAGE_ASPECT_DEPTH_BIT) {
+      radv_update_zrange_precision(cmd_buffer, &cmd_buffer->state.render.ds_att.ds, iview, false,
+                                   ds_clear_value.depth != 0);
    }
 
    cmd_buffer->cs->b->context_roll = true;
@@ -6893,7 +6894,8 @@ static bool
 radv_is_dual_src_enabled(const struct radv_dynamic_state *dynamic_state)
 {
    /* Dual-source blending must be ignored if blending isn't enabled for MRT0. */
-   return dynamic_state->blend_eq.mrt0_is_dual_src && !!(dynamic_state->color_blend_enable & 1u);
+   return !dynamic_state->vk.cb.logic_op_enable && dynamic_state->blend_eq.mrt0_is_dual_src &&
+          !!(dynamic_state->color_blend_enable & 1u);
 }
 
 static struct radv_shader_part *
@@ -8441,26 +8443,13 @@ radv_handle_image_transition_separate(struct radv_cmd_buffer *cmd_buffer, struct
                                       uint32_t src_family_index, uint32_t dst_family_index,
                                       const VkImageSubresourceRange *range, const VkSampleLocationsInfoEXT *sample_locs)
 {
-   /* If we have a stencil layout that's different from depth, we need to
-    * perform the stencil transition separately.
-    */
-   if ((range->aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) &&
-       (src_layout != src_stencil_layout || dst_layout != dst_stencil_layout)) {
-      VkImageSubresourceRange aspect_range = *range;
-      /* Depth-only transitions. */
-      if (range->aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT) {
-         aspect_range.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
-         radv_handle_image_transition(cmd_buffer, image, src_layout, dst_layout, src_family_index, dst_family_index,
-                                      &aspect_range, sample_locs);
-      }
+   struct radv_aspect_transition aspects[2];
+   const uint32_t count =
+      radv_split_image_transition(range, src_layout, dst_layout, src_stencil_layout, dst_stencil_layout, aspects);
 
-      /* Stencil-only transitions. */
-      aspect_range.aspectMask = VK_IMAGE_ASPECT_STENCIL_BIT;
-      radv_handle_image_transition(cmd_buffer, image, src_stencil_layout, dst_stencil_layout, src_family_index,
-                                   dst_family_index, &aspect_range, sample_locs);
-   } else {
-      radv_handle_image_transition(cmd_buffer, image, src_layout, dst_layout, src_family_index, dst_family_index, range,
-                                   sample_locs);
+   for (uint32_t i = 0; i < count; i++) {
+      radv_handle_image_transition(cmd_buffer, image, aspects[i].src_layout, aspects[i].dst_layout, src_family_index,
+                                   dst_family_index, &aspects[i].range, sample_locs);
    }
 }
 
@@ -8557,9 +8546,12 @@ radv_BeginCommandBuffer(VkCommandBuffer commandBuffer, const VkCommandBufferBegi
          return VK_ERROR_OUT_OF_DEVICE_MEMORY;
       }
 
-      radv_emit_clear_data(cmd_buffer,
-                           cmd_buffer->qf == RADV_QUEUE_COMPUTE ? V_371_MICRO_ENGINE : V_371_PREFETCH_PARSER,
-                           cmd_buffer->eop_fence_va, 8);
+      /* Clear the EOP fence in ME, not PFP. When the same cmdbuf is executed simultaneously while a
+       * previous execution is still in flight, PFP can run ahead and reset the fence to 0 while ME
+       * is still waiting for the expected value in the previous execution. Clearing in ME avoids
+       * this sync hazard and GPU hangs.
+       */
+      radv_emit_clear_data(cmd_buffer, V_371_MICRO_ENGINE, cmd_buffer->eop_fence_va, 8);
 
       /* See ac_emit_cp_release_mem for when eop_bug_va is needed. */
       if (pdev->info.gfx_level >= GFX7 && pdev->info.gfx_level <= GFX9 && cmd_buffer->qf == RADV_QUEUE_GENERAL) {
@@ -9618,6 +9610,9 @@ radv_bind_task_shader(struct radv_cmd_buffer *cmd_buffer, const struct radv_shad
    if (radv_get_user_sgpr_info(ts, AC_UD_TASK_STATE)->sgpr_idx != -1)
       cmd_buffer->state.dirty |= RADV_CMD_DIRTY(TASK_STATE);
 
+   /* Mesh payload reads require a matching payload from the task shader. */
+   cmd_buffer->queue_state.task_payload_size_needed =
+      MAX2(cmd_buffer->queue_state.task_payload_size_needed, ts->info.ms.task_payload_size);
    cmd_buffer->queue_state.task_rings_needed = true;
 }
 
@@ -10702,6 +10697,7 @@ radv_merge_queue_state(const struct radv_cmd_buffer_queue_state *src, struct rad
    dst->compute_scratch_waves_wanted = MAX2(dst->compute_scratch_waves_wanted, src->compute_scratch_waves_wanted);
    dst->esgs_ring_size_needed = MAX2(dst->esgs_ring_size_needed, src->esgs_ring_size_needed);
    dst->gsvs_ring_size_needed = MAX2(dst->gsvs_ring_size_needed, src->gsvs_ring_size_needed);
+   dst->task_payload_size_needed = MAX2(dst->task_payload_size_needed, src->task_payload_size_needed);
 
    dst->tess_rings_needed |= src->tess_rings_needed;
    dst->task_rings_needed |= src->task_rings_needed;
@@ -10956,6 +10952,88 @@ get_rendering_attachment_flags(const VkRenderingInfo *rendering_info, const VkRe
    return flags;
 }
 
+/* Memory shared by the MSRTSS transient images of an attachment across suspended and resumed render passes, which
+ * can be in different command buffers.
+ */
+struct radv_msrtss_transient_memory {
+   const struct radv_image_view *iview_ss;
+   VkDeviceSize size;
+   VkDeviceMemory memory;
+   uint32_t refcount;
+};
+
+static VkResult
+radv_get_msrtss_transient_memory(struct radv_device *device, const struct radv_image_view *iview_ss,
+                                 const VkMemoryAllocateInfo *info, struct radv_msrtss_transient *t)
+{
+   struct util_dynarray *shared = &device->meta_state.msrtss_transient_memory;
+   struct radv_msrtss_transient_memory *m = NULL;
+   VkResult result = VK_SUCCESS;
+
+   mtx_lock(&device->meta_state.mtx);
+
+   util_dynarray_foreach (shared, struct radv_msrtss_transient_memory *, it) {
+      if ((*it)->iview_ss == iview_ss && (*it)->size == info->allocationSize) {
+         m = *it;
+         break;
+      }
+   }
+
+   if (!m) {
+      struct radv_msrtss_transient_memory **slot = NULL;
+
+      m = calloc(1, sizeof(*m));
+      result =
+         m ? radv_alloc_memory(device, info, &device->meta_state.alloc, &m->memory, true) : VK_ERROR_OUT_OF_HOST_MEMORY;
+      if (result == VK_SUCCESS) {
+         slot = util_dynarray_grow(shared, struct radv_msrtss_transient_memory *, 1);
+         if (!slot) {
+            radv_FreeMemory(radv_device_to_handle(device), m->memory, &device->meta_state.alloc);
+            result = VK_ERROR_OUT_OF_HOST_MEMORY;
+         }
+      }
+
+      if (result == VK_SUCCESS) {
+         m->iview_ss = iview_ss;
+         m->size = info->allocationSize;
+         *slot = m;
+      } else {
+         free(m);
+         m = NULL;
+      }
+   }
+
+   if (m) {
+      m->refcount++;
+      t->shared_memory = m;
+      t->memory = m->memory;
+   }
+
+   mtx_unlock(&device->meta_state.mtx);
+
+   return result;
+}
+
+static void
+radv_put_msrtss_transient_memory(struct radv_device *device, struct radv_msrtss_transient_memory *m)
+{
+   struct util_dynarray *shared = &device->meta_state.msrtss_transient_memory;
+
+   mtx_lock(&device->meta_state.mtx);
+   const bool last = --m->refcount == 0;
+   if (last) {
+      util_dynarray_delete_unordered(shared, struct radv_msrtss_transient_memory *, m);
+      if (!util_dynarray_num_elements(shared, struct radv_msrtss_transient_memory *))
+         util_dynarray_fini(shared);
+   }
+   mtx_unlock(&device->meta_state.mtx);
+
+   if (last) {
+      radv_FreeMemory(radv_device_to_handle(device), m->memory, &device->meta_state.alloc);
+      free(m);
+   }
+}
+
 static void
 radv_destroy_msrtss_transient(struct radv_cmd_buffer *cmd_buffer, struct radv_msrtss_transient *t)
 {
@@ -10965,7 +11043,10 @@ radv_destroy_msrtss_transient(struct radv_cmd_buffer *cmd_buffer, struct radv_ms
 
    radv_DestroyImageView(_device, t->iview, alloc);
    radv_DestroyImage(_device, t->image, alloc);
-   radv_FreeMemory(_device, t->memory, alloc);
+   if (t->shared_memory)
+      radv_put_msrtss_transient_memory(device, t->shared_memory);
+   else
+      radv_FreeMemory(_device, t->memory, alloc);
 
    list_del(&t->link);
    free(t);
@@ -10980,12 +11061,16 @@ radv_destroy_msrtss_transients(struct radv_cmd_buffer *cmd_buffer)
 
 static struct radv_image_view *
 radv_create_msrtss_transient_image_view(struct radv_cmd_buffer *cmd_buffer, struct radv_image_view *orig,
-                                        VkImageLayout dst_layout, VkSampleCountFlagBits samples)
+                                        VkImageLayout dst_layout, VkSampleCountFlagBits samples, VkRenderingFlags flags)
 {
    struct radv_device *device = radv_cmd_buffer_device(cmd_buffer);
    VkDevice _device = radv_device_to_handle(device);
    const VkAllocationCallbacks *alloc = &device->meta_state.alloc;
    struct radv_image *src_image = orig->image;
+   const bool continues_render_pass = cmd_buffer->vk.level == VK_COMMAND_BUFFER_LEVEL_SECONDARY &&
+                                      (cmd_buffer->usage_flags & VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT);
+   /* Continuing secondaries render to the primary's transient images, so theirs are never shared. */
+   const bool shared = !continues_render_pass && (flags & (VK_RENDERING_SUSPENDING_BIT | VK_RENDERING_RESUMING_BIT));
    VkResult result;
 
    /* MSRTSS only supports 2D images. Multisampled images have a single mip level, so the transient
@@ -11010,7 +11095,9 @@ radv_create_msrtss_transient_image_view(struct radv_cmd_buffer *cmd_buffer, stru
       .samples = samples,
       .tiling = VK_IMAGE_TILING_OPTIMAL,
       .usage = orig->vk.usage,
-      .flags = src_image->vk.create_flags & ~VK_IMAGE_CREATE_MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_BIT_EXT,
+      /* Images sharing memory must have the same layout, so they can't get different tile swizzles. */
+      .flags = (src_image->vk.create_flags & ~VK_IMAGE_CREATE_MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_BIT_EXT) |
+               (shared ? VK_IMAGE_CREATE_ALIAS_BIT : 0),
       .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
       .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
    };
@@ -11042,7 +11129,10 @@ radv_create_msrtss_transient_image_view(struct radv_cmd_buffer *cmd_buffer, stru
       .allocationSize = reqs.memoryRequirements.size,
       .memoryTypeIndex = mem_type_index,
    };
-   result = radv_alloc_memory(device, &alloc_info, alloc, &t->memory, true);
+   if (shared)
+      result = radv_get_msrtss_transient_memory(device, orig, &alloc_info, t);
+   else
+      result = radv_alloc_memory(device, &alloc_info, alloc, &t->memory, true);
    if (result != VK_SUCCESS)
       goto fail;
 
@@ -11080,6 +11170,10 @@ radv_create_msrtss_transient_image_view(struct radv_cmd_buffer *cmd_buffer, stru
 
    struct radv_image_view *transient_iview = radv_image_view_from_handle(t->iview);
 
+   /* Resumed render passes continue rendering to the transient images of the suspended ones. */
+   if (shared && (flags & VK_RENDERING_RESUMING_BIT))
+      return transient_iview;
+
    /* This transient image is driver-internal and is bound directly as a rendering attachment
     * without the application ever transitioning it out of VK_IMAGE_LAYOUT_UNDEFINED. Its
     * compression metadata (DCC/FMASK/CMASK for color, HTILE for depth/stencil) would therefore
@@ -11115,14 +11209,7 @@ radv_attachment_needs_msrtss_replicate(const VkRenderingAttachmentInfo *att_info
    if (!att_info || att_info->imageView == VK_NULL_HANDLE || !should_enable_msrtss(true, att_info))
       return false;
 
-   /* Suspending resolves MSRTSS images, so they must hold the contents of attachments that
-    * are preserved when not written.
-    */
-   const bool preserved =
-      att_info->loadOp == VK_ATTACHMENT_LOAD_OP_NONE && att_info->storeOp == VK_ATTACHMENT_STORE_OP_NONE;
-
-   return (flags & VK_RENDERING_RESUMING_BIT) || att_info->loadOp == VK_ATTACHMENT_LOAD_OP_LOAD ||
-          ((flags & VK_RENDERING_SUSPENDING_BIT) && preserved);
+   return !(flags & VK_RENDERING_RESUMING_BIT) && att_info->loadOp == VK_ATTACHMENT_LOAD_OP_LOAD;
 }
 
 static void
@@ -11259,7 +11346,7 @@ radv_cmd_buffer_begin_rendering(struct radv_cmd_buffer *cmd_buffer, const VkRend
       if (should_enable_msrtss(msrtss, att_info)) {
          iview_ss = iview;
          iview = radv_create_msrtss_transient_image_view(cmd_buffer, iview, get_image_layout(att_info),
-                                                         msrtss_info->rasterizationSamples);
+                                                         msrtss_info->rasterizationSamples, pRenderingInfo->flags);
          if (!iview)
             return;
       }
@@ -11344,7 +11431,7 @@ radv_cmd_buffer_begin_rendering(struct radv_cmd_buffer *cmd_buffer, const VkRend
             struct radv_image_view *iview_ss = d_iview;
 
             d_iview = radv_create_msrtss_transient_image_view(cmd_buffer, d_iview, get_image_layout(d_att_info),
-                                                              msrtss_info->rasterizationSamples);
+                                                              msrtss_info->rasterizationSamples, pRenderingInfo->flags);
             if (!d_iview)
                return;
             d_res_iview = iview_ss;
@@ -11380,8 +11467,9 @@ radv_cmd_buffer_begin_rendering(struct radv_cmd_buffer *cmd_buffer, const VkRend
             if (d_iview && d_res_iview == s_iview)
                s_iview = d_iview;
             else
-               s_iview = radv_create_msrtss_transient_image_view(cmd_buffer, s_iview, get_image_layout(s_att_info),
-                                                                 msrtss_info->rasterizationSamples);
+               s_iview =
+                  radv_create_msrtss_transient_image_view(cmd_buffer, s_iview, get_image_layout(s_att_info),
+                                                          msrtss_info->rasterizationSamples, pRenderingInfo->flags);
             if (!s_iview)
                return;
             s_res_iview = iview_ss;
@@ -11521,9 +11609,7 @@ radv_cmd_buffer_begin_rendering(struct radv_cmd_buffer *cmd_buffer, const VkRend
    if (cmd_buffer->vk.render_pass)
       radv_describe_barrier_end(cmd_buffer);
 
-   /* MSRTSS images are resolved when a render pass instance is suspended and reloaded from the
-    * single-sampled attachments when it is resumed, like an implicit split of the subpass.
-    */
+   /* Resumed MSRTSS images aren't reloaded: their memory is shared with the suspended render pass instance. */
    if (msrtss && !continues_render_pass)
       radv_cmd_buffer_replicate_msrtss_rendering(cmd_buffer, pRenderingInfo, color_att, &ds_att);
 
@@ -11575,9 +11661,7 @@ radv_cmd_buffer_begin_rendering(struct radv_cmd_buffer *cmd_buffer, const VkRend
    for (uint32_t i = 0; i < pRenderingInfo->colorAttachmentCount; i++)
       has_msrtss |= color_att[i].msrtss;
 
-   /* Resumed MSRTSS attachments get new images and are replicated with meta, so the
-    * render area and framebuffer state must be emitted again.
-    */
+   /* Resumed MSRTSS attachments get new images, so the render area and framebuffer state must be emitted again. */
    if (resuming && !has_msrtss)
       return;
 
@@ -11630,7 +11714,6 @@ static void
 radv_cmd_buffer_end_rendering(struct radv_cmd_buffer *cmd_buffer, const VkRenderingEndInfoKHR *pRenderingEndInfo)
 {
    const struct radv_rendering_state *render = &cmd_buffer->state.render;
-   const bool suspending = render->flags & VK_RENDERING_SUSPENDING_BIT;
    bool need_resolve = false;
 
    radv_mark_noncoherent_rb(cmd_buffer);
@@ -11640,11 +11723,7 @@ radv_cmd_buffer_end_rendering(struct radv_cmd_buffer *cmd_buffer, const VkRender
    for (uint32_t i = 0; i < render->color_att_count; i++) {
       VkResolveModeFlagBits resolve_mode = render->color_att[i].resolve_mode;
 
-      if (suspending) {
-         /* Only MSRTSS images are resolved when suspending, see radv_cmd_buffer_begin_rendering(). */
-         if (!render->color_att[i].msrtss)
-            resolve_mode = VK_RESOLVE_MODE_NONE;
-      } else if (render->color_att[i].skip_msrtss_resolve) {
+      if (render->color_att[i].skip_msrtss_resolve) {
          /* From the Vulkan spec, "Multisampled Render To Single-Sampled":
           *
           *    "If storeOp or stencilStoreOp is equal to VK_ATTACHMENT_STORE_OP_STORE, the implicit image is
@@ -11675,9 +11754,6 @@ radv_cmd_buffer_end_rendering(struct radv_cmd_buffer *cmd_buffer, const VkRender
       };
    }
 
-   const bool ds_resolve = !suspending || render->ds_att.msrtss;
-   const bool depth_resolve = ds_resolve && (suspending || !render->ds_att.skip_msrtss_resolve);
-   const bool stencil_resolve = ds_resolve && (suspending || !render->ds_att.skip_msrtss_stencil_resolve);
    const VkRenderingAttachmentFlagsInfoKHR depth_att_flags = {
       .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_FLAGS_INFO_KHR,
       .flags = render->ds_att.flags,
@@ -11687,7 +11763,7 @@ radv_cmd_buffer_end_rendering(struct radv_cmd_buffer *cmd_buffer, const VkRender
       .pNext = &depth_att_flags,
       .imageView = radv_image_view_to_handle(render->ds_att.iview),
       .imageLayout = render->ds_att.layout,
-      .resolveMode = depth_resolve ? render->ds_att.resolve_mode : VK_RESOLVE_MODE_NONE,
+      .resolveMode = render->ds_att.skip_msrtss_resolve ? VK_RESOLVE_MODE_NONE : render->ds_att.resolve_mode,
       .resolveImageView = radv_image_view_to_handle(render->ds_att.resolve_iview),
       .resolveImageLayout = render->ds_att.resolve_layout,
 
@@ -11704,7 +11780,8 @@ radv_cmd_buffer_end_rendering(struct radv_cmd_buffer *cmd_buffer, const VkRender
       .pNext = &stencil_att_flags,
       .imageView = radv_image_view_to_handle(render->ds_att.iview),
       .imageLayout = render->ds_att.stencil_layout,
-      .resolveMode = stencil_resolve ? render->ds_att.stencil_resolve_mode : VK_RESOLVE_MODE_NONE,
+      .resolveMode =
+         render->ds_att.skip_msrtss_stencil_resolve ? VK_RESOLVE_MODE_NONE : render->ds_att.stencil_resolve_mode,
       .resolveImageView = radv_image_view_to_handle(render->ds_att.resolve_iview),
       .resolveImageLayout = render->ds_att.stencil_resolve_layout,
    };
@@ -11736,7 +11813,8 @@ radv_cmd_buffer_end_rendering(struct radv_cmd_buffer *cmd_buffer, const VkRender
       .pStencilAttachment = &stencil_att,
    };
 
-   if (render->flags & VK_RENDERING_CUSTOM_RESOLVE_BIT_EXT)
+   /* MSRTSS images aren't resolved when suspending either: the resuming render pass keeps rendering to them. */
+   if (render->flags & (VK_RENDERING_SUSPENDING_BIT | VK_RENDERING_CUSTOM_RESOLVE_BIT_EXT))
       need_resolve = false;
 
    radv_cmd_buffer_reset_rendering(cmd_buffer);
@@ -13288,20 +13366,10 @@ radv_get_ngg_state_num_verts_per_prim(struct radv_cmd_buffer *cmd_buffer)
 static uint32_t
 radv_get_ngg_state_provoking_vtx(struct radv_cmd_buffer *cmd_buffer)
 {
-   const struct radv_shader *last_vgt_shader = cmd_buffer->state.last_vgt_shader;
    const struct radv_dynamic_state *d = &cmd_buffer->state.dynamic;
-   const unsigned stage = last_vgt_shader->info.stage;
-   unsigned provoking_vtx = 0;
 
-   if (d->vk.rs.provoking_vertex == VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT) {
-      if (stage == MESA_SHADER_VERTEX) {
-         provoking_vtx = cmd_buffer->state.vgt_outprim_type;
-      } else if (stage == MESA_SHADER_GEOMETRY) {
-         provoking_vtx = last_vgt_shader->info.gs.vertices_in - 1;
-      }
-   }
-
-   return provoking_vtx;
+   return d->vk.rs.provoking_vertex == VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT ? cmd_buffer->state.vgt_outprim_type
+                                                                                : 0;
 }
 
 static uint32_t
@@ -14079,7 +14147,8 @@ radv_emit_cb_render_state(struct radv_cmd_buffer *cmd_buffer)
          continue;
       }
 
-      if (!((d->color_blend_enable >> i) & 0x1u)) {
+      /* Blending of all attachments is treated as disabled if logic op is enabled. */
+      if (d->vk.cb.logic_op_enable || !((d->color_blend_enable >> i) & 0x1u)) {
          sx_mrt_blend_opt[i] |= S_028760_COLOR_COMB_FCN(V_028760_OPT_COMB_BLEND_DISABLED) |
                                 S_028760_ALPHA_COMB_FCN(V_028760_OPT_COMB_BLEND_DISABLED);
          continue;
@@ -14525,7 +14594,8 @@ radv_validate_dynamic_states(struct radv_cmd_buffer *cmd_buffer, uint64_t dynami
 
    if (dynamic_states &
        (RADV_DYNAMIC(COLOR_WRITE_MASK) | RADV_DYNAMIC(COLOR_BLEND_ENABLE) | RADV_DYNAMIC(ALPHA_TO_COVERAGE_ENABLE) |
-        RADV_DYNAMIC(COLOR_BLEND_EQUATION) | RADV_DYNAMIC(ALPHA_TO_ONE_ENABLE) | RADV_DYNAMIC(COLOR_ATTACHMENT_MAP)))
+        RADV_DYNAMIC(COLOR_BLEND_EQUATION) | RADV_DYNAMIC(ALPHA_TO_ONE_ENABLE) | RADV_DYNAMIC(COLOR_ATTACHMENT_MAP) |
+        RADV_DYNAMIC(LOGIC_OP_ENABLE)))
       cmd_buffer->state.dirty |= RADV_CMD_DIRTY(PS_EPILOG_SHADER);
 }
 
@@ -14885,6 +14955,11 @@ radv_bind_graphics_shaders(struct radv_cmd_buffer *cmd_buffer)
 
    const struct radv_shader_object *ps_obj = cmd_buffer->state.shader_objs[MESA_SHADER_FRAGMENT];
    radv_bind_vrs_attachment(cmd_buffer, ps_obj && ps_obj->uses_vrs_attachment);
+
+   /* Set the default depth clip enable mode when the feature isn't enabled. */
+   if (!device->vk.enabled_features.depthClipEnable &&
+       cmd_buffer->state.dynamic.vk.rs.depth_clip_enable != VK_MESA_DEPTH_CLIP_ENABLE_NOT_CLAMP)
+      radv_cmd_set_depth_clip_enable(cmd_buffer, VK_MESA_DEPTH_CLIP_ENABLE_NOT_CLAMP);
 }
 
 /* MUST inline this function to avoid massive perf loss in drawoverhead */
@@ -16494,14 +16569,15 @@ radv_CmdSetRayTracingPipelineStackSizeKHR(VkCommandBuffer commandBuffer, uint32_
 }
 
 static uint32_t
-radv_init_htile(struct radv_cmd_buffer *cmd_buffer, struct radv_image *image, const VkImageSubresourceRange *range)
+radv_init_htile(struct radv_cmd_buffer *cmd_buffer, struct radv_image *image, const VkImageSubresourceRange *range,
+                enum radv_meta_htile_preserve_flags preserve)
 {
    struct radv_barrier_data barrier = {0};
 
    barrier.layout_transitions.init_mask_ram = 1;
    radv_describe_layout_transition(cmd_buffer, &barrier);
 
-   return radv_clear_htile_rmw_to_uncompressed(cmd_buffer, image, range, 0);
+   return radv_clear_htile_rmw_to_uncompressed(cmd_buffer, image, range, preserve);
 }
 
 static uint32_t
@@ -16528,6 +16604,8 @@ radv_init_depth_image_metadata(struct radv_cmd_buffer *cmd_buffer, struct radv_i
 {
    const struct radv_device *device = radv_cmd_buffer_device(cmd_buffer);
    const struct radv_physical_device *pdev = radv_device_physical(device);
+   const bool all_layers =
+      range->baseArrayLayer == 0 && vk_image_subresource_layer_count(&image->vk, range) == image->vk.array_layers;
    uint32_t flush_bits = 0;
 
    /* Transitioning from LAYOUT_UNDEFINED layout not everyone is consistent
@@ -16542,21 +16620,19 @@ radv_init_depth_image_metadata(struct radv_cmd_buffer *cmd_buffer, struct radv_i
       flush_bits |= radv_init_hiz(cmd_buffer, image, range);
 
       if (radv_image_has_hiz_metadata(image)) {
-         /* Allow to enable HiZ for this range because all layers are handled in the barrier. */
-         const bool enable_hiz =
-            range->baseArrayLayer == 0 && vk_image_subresource_layer_count(&image->vk, range) == image->vk.array_layers;
-
-         /* Skip redundant operations when the image is already zero-initialized. */
-         if (enable_hiz || src_layout != VK_IMAGE_LAYOUT_ZERO_INITIALIZED_EXT)
-            radv_update_hiz_metadata(cmd_buffer, image, range, enable_hiz);
+         /* Allow to enable HiZ for this range because all layers are handled in the barrier.
+          * Skip this when the image is already zero-initialized.
+          */
+         if (all_layers || src_layout != VK_IMAGE_LAYOUT_ZERO_INITIALIZED_EXT)
+            radv_update_hiz_metadata(cmd_buffer, image, range, all_layers);
       }
    } else {
       assert(radv_htile_enabled(image, range->baseMipLevel));
 
-      flush_bits |= radv_init_htile(cmd_buffer, image, range);
+      flush_bits |= radv_init_htile(cmd_buffer, image, range, all_layers ? 0 : RADV_HTILE_DYNAMIC_ZRANGE_PRECISION);
 
       /* Skip redundant operations when the image is already zero-initialized. */
-      if (src_layout != VK_IMAGE_LAYOUT_ZERO_INITIALIZED_EXT) {
+      if (all_layers && src_layout != VK_IMAGE_LAYOUT_ZERO_INITIALIZED_EXT) {
          VkClearDepthStencilValue value = {0};
 
          radv_set_ds_clear_metadata(cmd_buffer, image, range, value, range->aspectMask);
@@ -16578,26 +16654,20 @@ radv_init_depth_image_metadata(struct radv_cmd_buffer *cmd_buffer, struct radv_i
 
 static void
 radv_handle_depth_image_transition(struct radv_cmd_buffer *cmd_buffer, struct radv_image *image,
-                                   VkImageLayout src_layout, VkImageLayout dst_layout, unsigned src_queue_mask,
-                                   unsigned dst_queue_mask, const VkImageSubresourceRange *range,
-                                   const VkSampleLocationsInfoEXT *sample_locs)
+                                   const struct radv_image_transition *t, VkImageLayout src_layout,
+                                   const VkImageSubresourceRange *range, const VkSampleLocationsInfoEXT *sample_locs)
 {
    struct radv_device *device = radv_cmd_buffer_device(cmd_buffer);
    const struct radv_physical_device *pdev = radv_device_physical(device);
 
-   if (!radv_htile_enabled(image, range->baseMipLevel) && (pdev->info.gfx_level < GFX12 || !radv_image_has_hiz(image)))
-      return;
+   assert(cmd_buffer->qf != RADV_QUEUE_TRANSFER);
 
-   if (src_layout == VK_IMAGE_LAYOUT_UNDEFINED || src_layout == VK_IMAGE_LAYOUT_ZERO_INITIALIZED_EXT) {
+   if (t->init) {
       radv_init_depth_image_metadata(cmd_buffer, image, src_layout, range);
       return;
    }
 
-   if (pdev->info.gfx_level >= GFX12)
-      return;
-
-   if (radv_layout_is_htile_compressed(device, image, range->baseMipLevel, src_layout, src_queue_mask) &&
-       !radv_layout_is_htile_compressed(device, image, range->baseMipLevel, dst_layout, dst_queue_mask)) {
+   if (t->ds.htile_decompress) {
       cmd_buffer->state.flush_bits |=
          AC_BARRIER_SYNC_AND_INV_DB | (pdev->info.gfx_level < GFX10 ? AC_BARRIER_SYNC_AND_INV_DB_META : 0);
 
@@ -16620,43 +16690,13 @@ radv_init_cmask(struct radv_cmd_buffer *cmd_buffer, struct radv_image *image, co
 uint32_t
 radv_init_fmask(struct radv_cmd_buffer *cmd_buffer, struct radv_image *image, const VkImageSubresourceRange *range)
 {
-   static const uint32_t fmask_clear_values[4] = {
-      0, /* unused */
-      FMASK_2xMSAA_EXPANDED,
-      FMASK_4xMSAA_EXPANDED,
-      FMASK_8xMSAA_EXPANDED,
-   };
-   uint32_t log2_samples = util_logbase2(image->vk.samples);
-   uint32_t value = fmask_clear_values[log2_samples];
+   const uint32_t fmask_initial_value = radv_get_fmask_initial_value(image);
    struct radv_barrier_data barrier = {0};
 
    barrier.layout_transitions.init_mask_ram = 1;
    radv_describe_layout_transition(cmd_buffer, &barrier);
 
-   return radv_clear_fmask(cmd_buffer, image, range, value);
-}
-
-static bool
-radv_image_need_dcc_fixup(const struct radv_device *device, const struct radv_image *image, uint32_t *dcc_fixup_offset)
-{
-   const struct radv_physical_device *pdev = radv_device_physical(device);
-
-   if (pdev->info.gfx_level != GFX8)
-      return false;
-
-   /* Compute the size of all fast clearable DCC levels. */
-   for (unsigned i = 0; i < image->planes[0].surface.num_meta_levels; i++) {
-      const struct legacy_surf_dcc_level *dcc_level = &image->planes[0].surface.u.legacy.color.dcc_level[i];
-      unsigned dcc_fast_clear_size = dcc_level->dcc_slice_fast_clear_size * image->vk.array_layers;
-
-      if (!dcc_fast_clear_size)
-         break;
-
-      *dcc_fixup_offset = dcc_level->dcc_offset + dcc_fast_clear_size;
-   }
-
-   /* Initialize the mipmap levels without DCC. */
-   return *dcc_fixup_offset != image->planes[0].surface.meta_size;
+   return radv_clear_fmask(cmd_buffer, image, range, fmask_initial_value);
 }
 
 static uint32_t
@@ -16704,8 +16744,6 @@ radv_init_color_image_metadata(struct radv_cmd_buffer *cmd_buffer, struct radv_i
                                const VkImageSubresourceRange *range)
 {
    struct radv_device *device = radv_cmd_buffer_device(cmd_buffer);
-   bool need_dcc_init = false, need_metadata_init = false, need_dcc_metadata_init = false;
-   uint32_t dcc_init_value = 0;
    uint32_t flush_bits = 0;
 
    /* Transitioning from LAYOUT_UNDEFINED layout not everyone is
@@ -16715,62 +16753,34 @@ radv_init_color_image_metadata(struct radv_cmd_buffer *cmd_buffer, struct radv_i
                                                          VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, 0, image, range);
 
    if (radv_image_has_cmask(image)) {
-      static const uint32_t cmask_clear_values[4] = {
-         CMASK_NOAA_COLOR_EXPANDED, CMASK_2xMSAA_FMASK_UNCOMPRESSED_COLOR_EXPANDED,
-         CMASK_4xMSAA_FMASK_UNCOMPRESSED_COLOR_EXPANDED, CMASK_8xMSAA_FMASK_UNCOMPRESSED_COLOR_EXPANDED};
-      uint32_t log2_samples = util_logbase2(image->vk.samples);
+      const uint32_t cmask_initial_value = radv_get_cmask_initial_value(image);
 
-      flush_bits |= radv_init_cmask(cmd_buffer, image, range, cmask_clear_values[log2_samples]);
+      flush_bits |= radv_init_cmask(cmd_buffer, image, range, cmask_initial_value);
    }
 
    if (radv_image_has_fmask(image)) {
       flush_bits |= radv_init_fmask(cmd_buffer, image, range);
    }
 
-   if (radv_dcc_enabled(image, range->baseMipLevel)) {
-      dcc_init_value = DCC_UNCOMPRESSED; /* Fully expanded mode. */
+   const struct radv_color_metadata_init init =
+      radv_image_get_color_metadata_init(device, image, src_layout, dst_layout, dst_queue_mask, range);
 
-      if (radv_layout_dcc_compressed(device, image, range->baseMipLevel, dst_layout, dst_queue_mask)) {
-         dcc_init_value = DCC_CLEAR_0000;
-      }
-
-      need_dcc_init = true;
-   }
-
-   if (radv_image_has_cmask(image) || radv_dcc_enabled(image, range->baseMipLevel)) {
-      need_metadata_init = true;
-   }
-
-   if (radv_dcc_enabled(image, range->baseMipLevel) && radv_image_use_dcc_predication(device, image)) {
-      need_dcc_metadata_init = true;
-   }
-
-   /* Skip redundant operations when the image is already zero-initialized. */
-   if (src_layout == VK_IMAGE_LAYOUT_ZERO_INITIALIZED_EXT) {
-      uint32_t dcc_fixup_offset = 0;
-
-      need_dcc_init = dcc_init_value != DCC_CLEAR_0000 || radv_image_need_dcc_fixup(device, image, &dcc_fixup_offset);
-      if (dcc_init_value == DCC_UNCOMPRESSED)
-         need_dcc_metadata_init = false;
-      need_metadata_init = false;
-   }
-
-   if (need_dcc_init) {
-      flush_bits |= radv_init_dcc(cmd_buffer, image, range, dcc_init_value);
+   if (init.dcc) {
+      flush_bits |= radv_init_dcc(cmd_buffer, image, range, init.dcc_value);
 
       if (radv_image_has_display_dcc(image))
-         flush_bits |= radv_init_display_dcc(cmd_buffer, image, dcc_init_value);
+         flush_bits |= radv_init_display_dcc(cmd_buffer, image, init.dcc_value);
    }
 
-   if (need_metadata_init) {
+   if (init.clear_metadata) {
       radv_update_fce_metadata(cmd_buffer, image, range, false);
 
       uint32_t color_values[2] = {0};
       radv_set_color_clear_metadata(cmd_buffer, image, range, color_values);
    }
 
-   if (need_dcc_metadata_init) {
-      radv_update_dcc_metadata(cmd_buffer, image, range, dcc_init_value != DCC_UNCOMPRESSED);
+   if (init.dcc_metadata) {
+      radv_update_dcc_metadata(cmd_buffer, image, range, init.dcc_value != DCC_UNCOMPRESSED);
    }
 
    cmd_buffer->state.flush_bits |= flush_bits;
@@ -16794,45 +16804,61 @@ radv_image_need_retile(const struct radv_image *image, VkImageLayout src_layout,
           (dst_layout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR || (dst_queue_mask & (1u << RADV_QUEUE_FOREIGN)));
 }
 
-/**
- * Handle color image transitions for DCC/FMASK/CMASK.
- */
-static void
-radv_handle_color_image_transition(struct radv_cmd_buffer *cmd_buffer, struct radv_image *image,
-                                   VkImageLayout src_layout, VkImageLayout dst_layout, unsigned src_queue_mask,
-                                   unsigned dst_queue_mask, const VkImageSubresourceRange *range)
+struct radv_image_transition
+radv_get_image_transition(const struct radv_device *device, const struct radv_image *image, VkImageLayout src_layout,
+                          VkImageLayout dst_layout, unsigned src_queue_mask, unsigned dst_queue_mask,
+                          const VkImageSubresourceRange *range)
 {
-   struct radv_device *device = radv_cmd_buffer_device(cmd_buffer);
-   bool needs_dcc_decompress = false, needs_dcc_retile = false;
-   bool needs_fce = false, needs_fmask_decompress = false, needs_fmask_color_expand = false;
+   const struct radv_physical_device *pdev = radv_device_physical(device);
+   const bool init = src_layout == VK_IMAGE_LAYOUT_UNDEFINED || src_layout == VK_IMAGE_LAYOUT_ZERO_INITIALIZED_EXT;
+   struct radv_image_transition t = {0};
+
+   if (image->vk.aspects & VK_IMAGE_ASPECT_DEPTH_BIT) {
+      if (!radv_htile_enabled(image, range->baseMipLevel) &&
+          (pdev->info.gfx_level < GFX12 || !radv_image_has_hiz(image)))
+         return t;
+
+      if (init) {
+         t.init = true;
+         return t;
+      }
+
+      if (pdev->info.gfx_level >= GFX12)
+         return t;
+
+      t.ds.htile_decompress =
+         radv_layout_is_htile_compressed(device, image, range->baseMipLevel, src_layout, src_queue_mask) &&
+         !radv_layout_is_htile_compressed(device, image, range->baseMipLevel, dst_layout, dst_queue_mask);
+      return t;
+   }
 
    if (!radv_image_has_cmask(image) && !radv_image_has_fmask(image) && !radv_dcc_enabled(image, range->baseMipLevel))
-      return;
+      return t;
 
-   if (src_layout == VK_IMAGE_LAYOUT_UNDEFINED || src_layout == VK_IMAGE_LAYOUT_ZERO_INITIALIZED_EXT) {
-      radv_init_color_image_metadata(cmd_buffer, image, src_layout, dst_layout, src_queue_mask, dst_queue_mask, range);
-      return;
+   if (init) {
+      t.init = true;
+      return t;
    }
 
    if (radv_dcc_enabled(image, range->baseMipLevel)) {
       if (radv_layout_dcc_compressed(device, image, range->baseMipLevel, src_layout, src_queue_mask) &&
           !radv_layout_dcc_compressed(device, image, range->baseMipLevel, dst_layout, dst_queue_mask)) {
-         needs_dcc_decompress = true;
+         t.color.dcc_decompress = true;
       }
 
       if (radv_image_need_retile(image, src_layout, dst_layout, dst_queue_mask))
-         needs_dcc_retile = true;
+         t.color.dcc_retile = true;
    }
 
    if (radv_layout_can_fast_clear(device, image, range->baseMipLevel, src_layout, src_queue_mask) &&
        !radv_layout_can_fast_clear(device, image, range->baseMipLevel, dst_layout, dst_queue_mask)) {
       /* FCE is only required for color images that don't support comp-to-single fast clears. */
-      if (!image->support_comp_to_single)
-         needs_fce = true;
+      if (pdev->info.gfx_level <= GFX10_3 && !image->support_comp_to_single)
+         t.color.fce = true;
 
       /* FMASK_DECOMPRESS is only required for color images that don't support TC-compatible CMASK. */
       if (radv_image_has_fmask(image) && !image->tc_compatible_cmask)
-         needs_fmask_decompress = true;
+         t.color.fmask_decompress = true;
    }
 
    const enum radv_fmask_compression src_fmask_comp =
@@ -16846,43 +16872,63 @@ radv_handle_color_image_transition(struct radv_cmd_buffer *cmd_buffer, struct ra
             /* A DCC decompress is required before expanding FMASK when DCC stores aren't supported to
              * avoid being in a state where DCC is compressed and the main surface is uncompressed.
              */
-            needs_dcc_decompress = true;
+            t.color.dcc_decompress = true;
          } else {
             /* FMASK_DECOMPRESS is always required before expanding FMASK. */
-            needs_fmask_decompress = true;
+            t.color.fmask_decompress = true;
          }
       }
 
       if (dst_fmask_comp == RADV_FMASK_COMPRESSION_NONE)
-         needs_fmask_color_expand = true;
+         t.color.fmask_color_expand = true;
    }
 
-   if (needs_dcc_decompress) {
+   return t;
+}
+
+/**
+ * Handle color image transitions for DCC/FMASK/CMASK.
+ */
+static void
+radv_handle_color_image_transition(struct radv_cmd_buffer *cmd_buffer, struct radv_image *image,
+                                   const struct radv_image_transition *t, VkImageLayout src_layout,
+                                   VkImageLayout dst_layout, unsigned src_queue_mask, unsigned dst_queue_mask,
+                                   const VkImageSubresourceRange *range)
+{
+   assert(cmd_buffer->qf != RADV_QUEUE_TRANSFER);
+
+   if (t->init) {
+      radv_init_color_image_metadata(cmd_buffer, image, src_layout, dst_layout, src_queue_mask, dst_queue_mask, range);
+      return;
+   }
+
+   if (t->color.dcc_decompress) {
       radv_decompress_dcc(cmd_buffer, image, range);
-   } else if (needs_fmask_decompress) {
+   } else if (t->color.fmask_decompress) {
       /* MSAA images with DCC and CMASK might have been fast-cleared and might require a FCE but
        * FMASK_DECOMPRESS can't eliminate DCC fast clears. Only GFX10 is affected because it has few
        * restrictions related to comp-to-single.
        */
-      const bool needs_dcc_fce =
-         radv_image_has_dcc(image) && radv_image_has_cmask(image) && !image->support_comp_to_single;
+      const bool needs_dcc_fce = radv_image_has_dcc(image) && radv_image_has_cmask(image) &&
+                                 !image->support_comp_to_single &&
+                                 (image->support_image_fast_clear || image->support_attachment_fast_clear);
 
       if (needs_dcc_fce)
          radv_fast_clear_eliminate(cmd_buffer, image, range);
 
       radv_fmask_decompress(cmd_buffer, image, range);
-   } else if (needs_fce) {
+   } else if (t->color.fce) {
       radv_fast_clear_eliminate(cmd_buffer, image, range);
    }
 
-   if (needs_fmask_color_expand)
+   if (t->color.fmask_color_expand)
       radv_fmask_color_expand(cmd_buffer, image, dst_layout, range, dst_queue_mask);
 
-   if (needs_dcc_retile)
+   if (t->color.dcc_retile)
       radv_retile_dcc(cmd_buffer, image);
 }
 
-static unsigned
+unsigned
 radv_transition_queue_family_mask(struct radv_cmd_buffer *cmd_buffer, const struct radv_image *image,
                                   enum radv_queue_family qf)
 {
@@ -16904,36 +16950,36 @@ radv_handle_image_transition(struct radv_cmd_buffer *cmd_buffer, struct radv_ima
 {
    struct radv_device *device = radv_cmd_buffer_device(cmd_buffer);
    const struct radv_physical_device *pdev = radv_device_physical(device);
-   enum radv_queue_family src_qf = vk_queue_to_radv(pdev, src_family_index);
-   enum radv_queue_family dst_qf = vk_queue_to_radv(pdev, dst_family_index);
+   const enum radv_queue_family src_qf = vk_queue_to_radv(pdev, src_family_index);
+   const enum radv_queue_family dst_qf = vk_queue_to_radv(pdev, dst_family_index);
+
+   assert(cmd_buffer->qf != RADV_QUEUE_TRANSFER);
+
    if (image->exclusive && src_family_index != dst_family_index) {
       /* This is an acquire or a release operation and there will be
        * a corresponding release/acquire. Do the transition in the
        * most flexible queue. */
-
       assert(src_qf == cmd_buffer->qf || dst_qf == cmd_buffer->qf);
-
-      if (cmd_buffer->qf == RADV_QUEUE_TRANSFER && (src_qf == RADV_QUEUE_GENERAL || dst_qf == RADV_QUEUE_GENERAL ||
-                                                    src_qf == RADV_QUEUE_COMPUTE || dst_qf == RADV_QUEUE_COMPUTE))
-         return;
 
       if (cmd_buffer->qf == RADV_QUEUE_COMPUTE && (src_qf == RADV_QUEUE_GENERAL || dst_qf == RADV_QUEUE_GENERAL))
          return;
    }
 
-   unsigned src_queue_mask = radv_transition_queue_family_mask(cmd_buffer, image, src_qf);
-   unsigned dst_queue_mask = radv_transition_queue_family_mask(cmd_buffer, image, dst_qf);
+   const unsigned src_queue_mask = radv_transition_queue_family_mask(cmd_buffer, image, src_qf);
+   const unsigned dst_queue_mask = radv_transition_queue_family_mask(cmd_buffer, image, dst_qf);
 
    if (src_layout == dst_layout && src_queue_mask == dst_queue_mask)
       return;
 
+   const struct radv_image_transition t =
+      radv_get_image_transition(device, image, src_layout, dst_layout, src_queue_mask, dst_queue_mask, range);
+
    radv_utrace_begin_image_transition(cmd_buffer);
 
    if (image->vk.aspects & VK_IMAGE_ASPECT_DEPTH_BIT) {
-      radv_handle_depth_image_transition(cmd_buffer, image, src_layout, dst_layout, src_queue_mask, dst_queue_mask,
-                                         range, sample_locs);
+      radv_handle_depth_image_transition(cmd_buffer, image, &t, src_layout, range, sample_locs);
    } else {
-      radv_handle_color_image_transition(cmd_buffer, image, src_layout, dst_layout, src_queue_mask, dst_queue_mask,
+      radv_handle_color_image_transition(cmd_buffer, image, &t, src_layout, dst_layout, src_queue_mask, dst_queue_mask,
                                          range);
    }
 
@@ -17026,60 +17072,47 @@ radv_get_dst_access_flush(struct radv_cmd_buffer *cmd_buffer, VkPipelineStageFla
    return radv_dst_access_flush(cmd_buffer, dst_stage_mask, dst_access_mask, dst3_flags, image, range);
 }
 
-static void
-radv_barrier(struct radv_cmd_buffer *cmd_buffer, uint32_t dep_count, const VkDependencyInfo *dep_infos,
-             enum rgp_barrier_reason reason)
+struct radv_barrier_info
+radv_get_barrier_info(struct radv_cmd_buffer *cmd_buffer, uint32_t dep_count, const VkDependencyInfo *dep_infos)
 {
-   struct radv_device *device = radv_cmd_buffer_device(cmd_buffer);
-   struct radv_cmd_stream *cs = cmd_buffer->cs;
-   enum ac_barrier_flags src_flush_bits = 0;
-   enum ac_barrier_flags dst_flush_bits = 0;
-   VkPipelineStageFlags2 src_stage_mask = 0;
-   VkPipelineStageFlags2 dst_stage_mask = 0;
-   bool has_image_transitions = false;
-
-   if (cmd_buffer->state.render.active)
-      radv_mark_noncoherent_rb(cmd_buffer);
-
-   radv_describe_barrier_start(cmd_buffer, reason);
-   radv_suspend_conditional_rendering(cmd_buffer);
+   struct radv_barrier_info info = {0};
 
    for (uint32_t dep_idx = 0; dep_idx < dep_count; dep_idx++) {
       const VkDependencyInfo *dep_info = &dep_infos[dep_idx];
 
       for (uint32_t i = 0; i < dep_info->memoryBarrierCount; i++) {
          const VkMemoryBarrier2 *barrier = &dep_info->pMemoryBarriers[i];
-         src_stage_mask |= barrier->srcStageMask;
-         src_flush_bits |= radv_get_src_access_flush(cmd_buffer, barrier->srcStageMask, barrier->srcAccessMask, NULL,
-                                                     NULL, barrier->pNext);
-         dst_stage_mask |= barrier->dstStageMask;
-         dst_flush_bits |= radv_get_dst_access_flush(cmd_buffer, barrier->dstStageMask, barrier->dstAccessMask, NULL,
-                                                     NULL, barrier->pNext);
+         info.src_stage_mask |= barrier->srcStageMask;
+         info.src_flush_bits |= radv_get_src_access_flush(cmd_buffer, barrier->srcStageMask, barrier->srcAccessMask,
+                                                          NULL, NULL, barrier->pNext);
+         info.dst_stage_mask |= barrier->dstStageMask;
+         info.dst_flush_bits |= radv_get_dst_access_flush(cmd_buffer, barrier->dstStageMask, barrier->dstAccessMask,
+                                                          NULL, NULL, barrier->pNext);
       }
 
       for (uint32_t i = 0; i < dep_info->bufferMemoryBarrierCount; i++) {
          const VkBufferMemoryBarrier2 *barrier = &dep_info->pBufferMemoryBarriers[i];
-         src_stage_mask |= barrier->srcStageMask;
-         src_flush_bits |= radv_get_src_access_flush(cmd_buffer, barrier->srcStageMask, barrier->srcAccessMask, NULL,
-                                                     NULL, barrier->pNext);
-         dst_stage_mask |= barrier->dstStageMask;
-         dst_flush_bits |= radv_get_dst_access_flush(cmd_buffer, barrier->dstStageMask, barrier->dstAccessMask, NULL,
-                                                     NULL, barrier->pNext);
+         info.src_stage_mask |= barrier->srcStageMask;
+         info.src_flush_bits |= radv_get_src_access_flush(cmd_buffer, barrier->srcStageMask, barrier->srcAccessMask,
+                                                          NULL, NULL, barrier->pNext);
+         info.dst_stage_mask |= barrier->dstStageMask;
+         info.dst_flush_bits |= radv_get_dst_access_flush(cmd_buffer, barrier->dstStageMask, barrier->dstAccessMask,
+                                                          NULL, NULL, barrier->pNext);
       }
 
       for (uint32_t i = 0; i < dep_info->imageMemoryBarrierCount; i++) {
          const VkImageMemoryBarrier2 *barrier = &dep_info->pImageMemoryBarriers[i];
          VK_FROM_HANDLE(radv_image, image, barrier->image);
 
-         src_stage_mask |= barrier->srcStageMask;
-         src_flush_bits |= radv_get_src_access_flush(cmd_buffer, barrier->srcStageMask, barrier->srcAccessMask, image,
-                                                     &barrier->subresourceRange, barrier->pNext);
-         dst_stage_mask |= barrier->dstStageMask;
-         dst_flush_bits |= radv_get_dst_access_flush(cmd_buffer, barrier->dstStageMask, barrier->dstAccessMask, image,
-                                                     &barrier->subresourceRange, barrier->pNext);
+         info.src_stage_mask |= barrier->srcStageMask;
+         info.src_flush_bits |= radv_get_src_access_flush(cmd_buffer, barrier->srcStageMask, barrier->srcAccessMask,
+                                                          image, &barrier->subresourceRange, barrier->pNext);
+         info.dst_stage_mask |= barrier->dstStageMask;
+         info.dst_flush_bits |= radv_get_dst_access_flush(cmd_buffer, barrier->dstStageMask, barrier->dstAccessMask,
+                                                          image, &barrier->subresourceRange, barrier->pNext);
       }
 
-      has_image_transitions |= dep_info->imageMemoryBarrierCount > 0;
+      info.has_image_transitions |= dep_info->imageMemoryBarrierCount > 0;
 
       const VkMemoryRangeBarriersInfoKHR *mem_barriers_info =
          vk_find_struct_const(dep_info->pNext, MEMORY_RANGE_BARRIERS_INFO_KHR);
@@ -17087,25 +17120,40 @@ radv_barrier(struct radv_cmd_buffer *cmd_buffer, uint32_t dep_count, const VkDep
          for (uint32_t i = 0; i < mem_barriers_info->memoryRangeBarrierCount; i++) {
             const VkMemoryRangeBarrierKHR *barrier = &mem_barriers_info->pMemoryRangeBarriers[i];
 
-            src_stage_mask |= barrier->srcStageMask;
-            src_flush_bits |= radv_get_src_access_flush(cmd_buffer, barrier->srcStageMask, barrier->srcAccessMask, NULL,
-                                                        NULL, barrier->pNext);
-            dst_stage_mask |= barrier->dstStageMask;
-            dst_flush_bits |= radv_get_dst_access_flush(cmd_buffer, barrier->dstStageMask, barrier->dstAccessMask, NULL,
-                                                        NULL, barrier->pNext);
+            info.src_stage_mask |= barrier->srcStageMask;
+            info.src_flush_bits |= radv_get_src_access_flush(cmd_buffer, barrier->srcStageMask, barrier->srcAccessMask,
+                                                             NULL, NULL, barrier->pNext);
+            info.dst_stage_mask |= barrier->dstStageMask;
+            info.dst_flush_bits |= radv_get_dst_access_flush(cmd_buffer, barrier->dstStageMask, barrier->dstAccessMask,
+                                                             NULL, NULL, barrier->pNext);
          }
       }
    }
 
+   return info;
+}
+
+static void
+radv_barrier(struct radv_cmd_buffer *cmd_buffer, uint32_t dep_count, const VkDependencyInfo *dep_infos,
+             enum rgp_barrier_reason reason)
+{
+   if (cmd_buffer->state.render.active)
+      radv_mark_noncoherent_rb(cmd_buffer);
+
+   radv_describe_barrier_start(cmd_buffer, reason);
+   radv_suspend_conditional_rendering(cmd_buffer);
+
+   struct radv_barrier_info info = radv_get_barrier_info(cmd_buffer, dep_count, dep_infos);
+
    /* Only optimize BOTTOM_OF_PIPE/NONE as dst when there is no image layout transitions because it might
     * need to synchronize.
     */
-   if (has_image_transitions ||
-       (dst_stage_mask != VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT && dst_stage_mask != VK_PIPELINE_STAGE_2_NONE))
-      radv_stage_flush(cmd_buffer, src_stage_mask, dst_stage_mask);
-   cmd_buffer->state.flush_bits |= src_flush_bits;
+   if (info.has_image_transitions || (info.dst_stage_mask != VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT &&
+                                      info.dst_stage_mask != VK_PIPELINE_STAGE_2_NONE))
+      radv_stage_flush(cmd_buffer, info.src_stage_mask, info.dst_stage_mask);
+   cmd_buffer->state.flush_bits |= info.src_flush_bits;
 
-   radv_gang_barrier(cmd_buffer, src_stage_mask, 0);
+   radv_gang_barrier(cmd_buffer, info.src_stage_mask, 0);
 
    bool inside_meta_op = cmd_buffer->state.meta.inside_meta_op;
    if (!inside_meta_op)
@@ -17115,70 +17163,27 @@ radv_barrier(struct radv_cmd_buffer *cmd_buffer, uint32_t dep_count, const VkDep
       const VkDependencyInfo *dep_info = &dep_infos[dep_idx];
 
       for (uint32_t i = 0; i < dep_info->imageMemoryBarrierCount; i++) {
-         VK_FROM_HANDLE(radv_image, image, dep_info->pImageMemoryBarriers[i].image);
-
+         const VkImageMemoryBarrier2 *barrier = &dep_info->pImageMemoryBarriers[i];
+         VK_FROM_HANDLE(radv_image, image, barrier->image);
          const struct VkSampleLocationsInfoEXT *sample_locs_info =
-            vk_find_struct_const(dep_info->pImageMemoryBarriers[i].pNext, SAMPLE_LOCATIONS_INFO_EXT);
-         const VkImageSubresourceRange *range = &dep_info->pImageMemoryBarriers[i].subresourceRange;
+            vk_find_struct_const(barrier->pNext, SAMPLE_LOCATIONS_INFO_EXT);
+         const struct radv_image_barrier_layouts l = radv_get_image_barrier_layouts(barrier);
 
-         uint32_t src_qf_index = dep_info->pImageMemoryBarriers[i].srcQueueFamilyIndex;
-         uint32_t dst_qf_index = dep_info->pImageMemoryBarriers[i].dstQueueFamilyIndex;
-
-         /* The src and dst queue family indices may contrain arbitrary values
-          * that should be ignored if they are equal. For example, see
-          * VUID-VkBufferMemoryBarrier-buffer-09095 (Vulkan spec 1.4.313).
-          *
-          *   If buffer was created with a sharing mode of
-          *   VK_SHARING_MODE_EXCLUSIVE, and srcQueueFamilyIndex and
-          *   dstQueueFamilyIndex are not equal, srcQueueFamilyIndex must be
-          *   VK_QUEUE_FAMILY_EXTERNAL, VK_QUEUE_FAMILY_FOREIGN_EXT, or a valid
-          *   queue family
-          */
-         if (src_qf_index == dst_qf_index) {
-            src_qf_index = VK_QUEUE_FAMILY_IGNORED;
-            dst_qf_index = VK_QUEUE_FAMILY_IGNORED;
-         }
-
-         VkImageLayout src_layout = dep_info->pImageMemoryBarriers[i].oldLayout;
-         VkImageLayout dst_layout = dep_info->pImageMemoryBarriers[i].newLayout;
-         VkImageLayout src_stencil_layout = VK_IMAGE_LAYOUT_UNDEFINED;
-         VkImageLayout dst_stencil_layout = VK_IMAGE_LAYOUT_UNDEFINED;
-
-         if (range->aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT) {
-            src_layout = vk_image_layout_depth_only(dep_info->pImageMemoryBarriers[i].oldLayout);
-            dst_layout = vk_image_layout_depth_only(dep_info->pImageMemoryBarriers[i].newLayout);
-         }
-
-         if (range->aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) {
-            src_stencil_layout = vk_image_layout_stencil_only(dep_info->pImageMemoryBarriers[i].oldLayout);
-            dst_stencil_layout = vk_image_layout_stencil_only(dep_info->pImageMemoryBarriers[i].newLayout);
-         }
-
-         radv_handle_image_transition_separate(cmd_buffer, image, src_layout, dst_layout, src_stencil_layout,
-                                               dst_stencil_layout, src_qf_index, dst_qf_index, range, sample_locs_info);
+         radv_handle_image_transition_separate(cmd_buffer, image, l.src_layout, l.dst_layout, l.src_stencil_layout,
+                                               l.dst_stencil_layout, l.src_qf_index, l.dst_qf_index,
+                                               &barrier->subresourceRange, sample_locs_info);
       }
    }
 
    if (!inside_meta_op)
       radv_meta_end(cmd_buffer);
 
-   radv_gang_barrier(cmd_buffer, 0, dst_stage_mask);
+   radv_gang_barrier(cmd_buffer, 0, info.dst_stage_mask);
 
-   if (cmd_buffer->qf == RADV_QUEUE_TRANSFER) {
-      /* Wait for all pending work on ACE if necessary. */
-      if (cmd_buffer->gang.cs && radv_flush_gang_follower_semaphore(cmd_buffer))
-         radv_wait_gang_follower(cmd_buffer);
+   if (radv_get_src_stage_flags2(info.src_stage_mask) & radv_post_cp_dma_stage_mask)
+      info.dst_flush_bits |= AC_BARRIER_SYNC_CP_DMA;
 
-      /* SDMA NOP packet waits for all pending SDMA operations to complete.
-       * Note that GFX9+ is supposed to have RAW dependency tracking, but it's buggy
-       * so we can't rely on it fow now.
-       */
-      radv_sdma_emit_nop(device, cs);
-   } else if (radv_get_src_stage_flags2(src_stage_mask) & radv_post_cp_dma_stage_mask) {
-      dst_flush_bits |= AC_BARRIER_SYNC_CP_DMA;
-   }
-
-   cmd_buffer->state.flush_bits |= dst_flush_bits;
+   cmd_buffer->state.flush_bits |= info.dst_flush_bits;
 
    radv_resume_conditional_rendering(cmd_buffer);
    radv_describe_barrier_end(cmd_buffer);
@@ -17196,7 +17201,11 @@ radv_CmdPipelineBarrier2(VkCommandBuffer commandBuffer, const VkDependencyInfo *
       barrier_reason = RGP_BARRIER_EXTERNAL_CMD_PIPELINE_BARRIER;
    }
 
-   radv_barrier(cmd_buffer, 1, pDependencyInfo, barrier_reason);
+   if (cmd_buffer->qf == RADV_QUEUE_TRANSFER) {
+      radv_transfer_barrier(cmd_buffer, 1, pDependencyInfo, barrier_reason);
+   } else {
+      radv_barrier(cmd_buffer, 1, pDependencyInfo, barrier_reason);
+   }
 }
 
 static void

@@ -881,6 +881,7 @@ radv_physical_device_get_supported_extensions(const struct radv_physical_device 
       .EXT_external_memory_acquire_unmodified = true,
       .EXT_external_memory_dma_buf = true,
       .EXT_external_memory_host = pdev->info.has_userptr,
+      .EXT_external_semaphore_drm_syncobj = true,
       .EXT_fragment_shader_interlock = radv_has_pops(pdev),
       .EXT_global_priority = true,
       .EXT_global_priority_query = true,
@@ -896,6 +897,7 @@ radv_physical_device_get_supported_extensions(const struct radv_physical_device 
       .EXT_image_drm_format_modifier = true,
       .EXT_image_robustness = true,
       .EXT_image_sliced_view_of_3d = pdev->info.gfx_level >= GFX10,
+      .EXT_image_tiling_control = true,
       .EXT_image_view_min_lod = true,
       .EXT_index_type_uint8 = pdev->info.gfx_level >= GFX8,
       .EXT_inline_uniform_block = true,
@@ -1721,6 +1723,12 @@ radv_physical_device_get_features(const struct radv_physical_device *pdev, struc
 
       /* VK_EXT_shader_early_and_late_fragment_tests */
       .shaderEarlyAndLateFragmentTests = true,
+
+      /* VK_EXT_external_semaphore_drm_syncobj */
+      .externalSemaphoreDrmSyncobj = true,
+
+      /* VK_EXT_image_tiling_control */
+      .imageTilingControl = true,
    };
 }
 
@@ -1844,7 +1852,7 @@ radv_get_physical_device_properties(struct radv_physical_device *pdev)
       copy_memory_indirect_queues |= VK_QUEUE_COMPUTE_BIT;
 
    pdev->vk.properties = (struct vk_properties){
-#ifdef ANDROID_STRICT
+#ifdef MESA_ANDROID_STRICT
       .apiVersion = RADV_API_VERSION,
 #else
       .apiVersion = pdev->info.gfx_level >= GFX8 ? RADV_API_VERSION : RADV_API_VERSION_1_3,
