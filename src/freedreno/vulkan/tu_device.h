@@ -155,6 +155,8 @@ struct tu_physical_device
    bool ds_resolve_modes;
    /* VK_KHR_copy_memory_indirect, opt-in. */
    bool copy_memory_indirect;
+   /* VK_KHR_maintenance10, A8XX opt-in. */
+   bool maintenance10;
    bool has_vm_bind;
    /* Whether a sparse queue can be created. */
    bool has_sparse;

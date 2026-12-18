@@ -369,7 +369,7 @@ get_device_extensions(const struct tu_physical_device *device,
       .KHR_maintenance7 = true,
       .KHR_maintenance8 = true,
       .KHR_maintenance9 = true,
-      .KHR_maintenance10 = device->info->chip >= A8XX,
+      .KHR_maintenance10 = device->maintenance10,
       .KHR_map_memory2 = true,
       .KHR_multiview = true,
       .KHR_performance_query = (TU_DEBUG(PERFC) || TU_DEBUG(PERFCRAW)) && device->is_perf_cntr_selectable,
@@ -779,7 +779,7 @@ tu_get_features(struct tu_physical_device *pdevice,
    features->maintenance9 = true;
 
    /* VK_KHR_maintenance10 */
-   features->maintenance10 = pdevice->info->chip >= A8XX;
+   features->maintenance10 = pdevice->maintenance10;
 
    /* VK_KHR_performance_query */
    features->performanceCounterQueryPools = true;
@@ -1813,9 +1813,9 @@ tu_get_properties(struct tu_physical_device *pdevice,
 
    /* VK_KHR_maintenance10 */
    props->rgba4OpaqueBlackSwizzled = true;
-   props->resolveSrgbFormatAppliesTransferFunction = pdevice->info->chip >= A8XX;
+   props->resolveSrgbFormatAppliesTransferFunction = pdevice->maintenance10;
    props->resolveSrgbFormatSupportsTransferFunctionControl =
-      pdevice->info->chip >= A8XX;
+      pdevice->maintenance10;
 
    /* VK_EXT_host_image_copy */
 
@@ -2116,6 +2116,9 @@ tu_physical_device_init(struct tu_physical_device *device,
       (instance->drirc.misc.ds_resolve_modes || TU_DEBUG_START(DS_RESOLVE));
    device->copy_memory_indirect =
       instance->drirc.misc.copy_memory_indirect || TU_DEBUG_START(COPY_INDIRECT);
+   device->maintenance10 =
+      device->info->chip >= A8XX &&
+      (instance->drirc.misc.maintenance10 || TU_DEBUG_START(MAINT10));
 
    device->level1_dcache_size = util_cache_granularity();
    device->has_cached_non_coherent_memory =

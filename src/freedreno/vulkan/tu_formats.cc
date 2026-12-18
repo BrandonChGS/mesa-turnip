@@ -409,14 +409,14 @@ tu_physical_device_get_format_properties(
       optimal |= VK_FORMAT_FEATURE_2_DEPTH_STENCIL_ATTACHMENT_BIT;
 
    /* VK_KHR_maintenance10 */
-   if (physical_device->info->chip >= A8XX && (optimal & VK_FORMAT_FEATURE_2_TRANSFER_SRC_BIT) &&
+   if (physical_device->maintenance10 && (optimal & VK_FORMAT_FEATURE_2_TRANSFER_SRC_BIT) &&
        vk_format_has_depth(vk_format)) {
       VkFormatFeatureFlags2 bits = VK_FORMAT_FEATURE_2_DEPTH_COPY_ON_COMPUTE_QUEUE_BIT_KHR |
                                    VK_FORMAT_FEATURE_2_DEPTH_COPY_ON_TRANSFER_QUEUE_BIT_KHR;
       linear |= bits;
       optimal |= bits;
    }
-   if (physical_device->info->chip >= A8XX && (optimal & VK_FORMAT_FEATURE_2_TRANSFER_SRC_BIT) &&
+   if (physical_device->maintenance10 && (optimal & VK_FORMAT_FEATURE_2_TRANSFER_SRC_BIT) &&
        vk_format_has_stencil(vk_format)) {
       VkFormatFeatureFlags2 bits = VK_FORMAT_FEATURE_2_STENCIL_COPY_ON_COMPUTE_QUEUE_BIT_KHR |
                                    VK_FORMAT_FEATURE_2_STENCIL_COPY_ON_TRANSFER_QUEUE_BIT_KHR;

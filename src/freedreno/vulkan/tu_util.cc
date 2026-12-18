@@ -71,6 +71,7 @@ static const struct debug_control tu_debug_options[] = {
    { "mutableubwcall", TU_DEBUG_MUTABLE_UBWC_ALL },
    { "dsresolve", TU_DEBUG_DS_RESOLVE },
    { "copyindirect", TU_DEBUG_COPY_INDIRECT },
+   { "maint10", TU_DEBUG_MAINT10 },
    { NULL, 0 }
 };
 
