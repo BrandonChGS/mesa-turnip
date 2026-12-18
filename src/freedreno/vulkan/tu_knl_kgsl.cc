@@ -245,8 +245,10 @@ kgsl_context_abandoned(struct tu_queue *queue, uint32_t context_id)
 /* Marks the context invalid if the error says KGSL invalidated it. Returns
  * false if the error is something else or if the queue cannot move to a new
  * context, in which case the caller reports device loss. Contexts that ran
- * traced submits are not replaced: u_trace waits on their fences through
- * the queue, which would then point at the new context.
+ * traced submits are not replaced, because u_trace waits on their fences
+ * through the queue, which would then point at the new context. Neither are
+ * contexts that ran sparse binds, which may have been dropped with the
+ * context and left the mappings stale.
  */
 static bool
 kgsl_record_context_fault(struct tu_queue *queue, uint32_t context_id,
@@ -258,7 +260,7 @@ kgsl_record_context_fault(struct tu_queue *queue, uint32_t context_id,
 
    const int slot = kgsl_context_slot(queue, context_id);
    if (slot < 0 || slot + 1 == ARRAY_SIZE(queue->kgsl.contexts) ||
-       p_atomic_read(&queue->kgsl.contexts[slot].traced))
+       p_atomic_read(&queue->kgsl.contexts[slot].pinned))
       return false;
 
    p_atomic_set(&queue->kgsl.contexts[slot].invalid, 1u);
@@ -272,7 +274,7 @@ kgsl_replace_context(struct tu_queue *queue)
    const uint32_t index = queue->kgsl.context_index;
    const uint32_t next = index + 1;
    if (next == ARRAY_SIZE(queue->kgsl.contexts) ||
-       queue->kgsl.contexts[index].traced)
+       queue->kgsl.contexts[index].pinned)
       return false;
 
    uint32_t id;
@@ -2614,8 +2616,8 @@ kgsl_queue_submit_syncobj(struct tu_queue *queue, void *_submit,
                                 queue->msm_queue_id);
    }
 
-   if (u_trace_submission_data)
-      p_atomic_set(&queue->kgsl.contexts[queue->kgsl.context_index].traced, 1u);
+   if (u_trace_submission_data || submit->bind_cmds.size)
+      p_atomic_set(&queue->kgsl.contexts[queue->kgsl.context_index].pinned, 1u);
 
    if (submit->commands.size == 0 && submit->bind_cmds.size == 0) {
       /* This handles the case where we have a wait and no commands to submit.
