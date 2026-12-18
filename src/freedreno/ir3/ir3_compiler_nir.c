@@ -3029,16 +3029,6 @@ emit_intrinsic(struct ir3_context *ctx, nir_intrinsic_instr *intr)
       create_frag_bary_coord(
          ctx, ir3_create_collect(b, ir3_get_src(ctx, &intr->src[0]), 2), dst);
       break;
-   case nir_intrinsic_select_barycentric_at_center_ir3: {
-      struct ir3_instruction *cond = ir3_get_src(ctx, &intr->src[0])[0];
-      if (is_half(cond))
-         cond = ir3_COV(b, cond, TYPE_U16, TYPE_U32);
-      struct ir3_instruction *const *ij_a = ir3_get_src(ctx, &intr->src[1]);
-      struct ir3_instruction *const *ij_b = ir3_get_src(ctx, &intr->src[2]);
-      for (unsigned i = 0; i < 2; i++)
-         dst[i] = ir3_SEL_B32(b, ij_a[i], 0, cond, 0, ij_b[i], 0);
-      break;
-   }
    case nir_intrinsic_load_interpolated_input:
    case nir_intrinsic_load_per_primitive_input:
    case nir_intrinsic_load_input:

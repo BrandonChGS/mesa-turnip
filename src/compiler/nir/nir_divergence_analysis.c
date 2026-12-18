@@ -1012,7 +1012,6 @@ visit_intrinsic(nir_intrinsic_instr *instr, struct divergence_state *state)
    case nir_intrinsic_load_barycentric_coord_at_sample:
    case nir_intrinsic_load_barycentric_coord_at_offset:
    case nir_intrinsic_load_barycentric_coord_ir3:
-   case nir_intrinsic_select_barycentric_at_center_ir3:
    case nir_intrinsic_load_var_pan:
    case nir_intrinsic_load_var_buf_pan:
    case nir_intrinsic_load_var_special_pan:
