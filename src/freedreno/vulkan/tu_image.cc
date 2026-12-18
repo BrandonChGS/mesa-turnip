@@ -677,6 +677,12 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
             }
             ubwc_enabled = false;
             force_linear_tile = true;
+         } else if (!mutable_ubwc_fc && TU_DEBUG(MUTABLE_UBWC_ALL)) {
+            is_mutable = true;
+            if (format_list_reinterprets_r8g8_r16(vk_format_to_pipe_format(image->vk.format), fmt_list)) {
+               ubwc_enabled = false;
+               force_linear_tile = true;
+            }
          } else if (!mutable_ubwc_fc) {
             if (ubwc_enabled) {
                if (fmt_list && fmt_list->viewFormatCount == 2) {

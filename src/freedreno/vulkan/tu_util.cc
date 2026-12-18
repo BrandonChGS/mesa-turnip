@@ -68,6 +68,7 @@ static const struct debug_control tu_debug_options[] = {
    { "coopmat", TU_DEBUG_COOPMAT },
    { "interlock", TU_DEBUG_INTERLOCK },
    { "barycentric", TU_DEBUG_BARYCENTRIC },
+   { "mutableubwcall", TU_DEBUG_MUTABLE_UBWC_ALL },
    { NULL, 0 }
 };
 
