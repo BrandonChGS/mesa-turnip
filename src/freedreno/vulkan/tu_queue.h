@@ -39,6 +39,18 @@ struct tu_queue
 
    struct {
       uint32_t aux_queue_id;
+
+      /* Every context the queue has submitted on, the current one last. A
+       * context replaced after a GPU fault is kept until the queue is
+       * destroyed so that its id is not reused while timestamps still
+       * refer to it.
+       */
+      struct {
+         uint32_t id;
+         uint32_t invalid;
+         uint32_t traced;
+      } contexts[4];
+      uint32_t context_index;
    } kgsl;
 };
 VK_DEFINE_HANDLE_CASTS(tu_queue, vk.base, VkQueue, VK_OBJECT_TYPE_QUEUE)

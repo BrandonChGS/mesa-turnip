@@ -164,6 +164,9 @@ kgsl_submitqueue_new(struct tu_device *dev, struct tu_queue *queue)
    if (ret)
       goto fail;
 
+   queue->kgsl.contexts[0] = { .id = queue->msm_queue_id };
+   queue->kgsl.context_index = 0;
+
    if (dev->physical_device->kgsl_sync_impl_type == TU_KGSL_SYNC_IMPL_TYPE_TIMELINE) {
       ret = kgsl_drawctxt_create_ioctl(dev->physical_device->local_fd, &queue->kgsl.aux_queue_id);
       if (ret)
@@ -183,10 +186,101 @@ fail:
 static void
 kgsl_submitqueue_close(struct tu_device *dev, struct tu_queue *queue)
 {
-   if (queue->msm_queue_id)
-      kgsl_drawctxt_destroy_ioctl(dev->physical_device->local_fd, queue->msm_queue_id);
+   for (unsigned i = 0; i <= queue->kgsl.context_index; i++) {
+      if (queue->kgsl.contexts[i].id)
+         kgsl_drawctxt_destroy_ioctl(dev->physical_device->local_fd, queue->kgsl.contexts[i].id);
+   }
    if (queue->kgsl.aux_queue_id)
       kgsl_drawctxt_destroy_ioctl(dev->physical_device->local_fd, queue->kgsl.aux_queue_id);
+}
+
+/* After a GPU fault KGSL may invalidate the guilty context: its pending
+ * work is dropped and every later wait or submit on it fails with EDEADLK
+ * (or ENOENT once detached). Instead of losing the device, the queue then
+ * moves to a new context. Only done with syncobj-based sync, where every
+ * timestamp carries the context it belongs to.
+ */
+static bool
+kgsl_recovery_enabled(const struct tu_device *device)
+{
+   const struct tu_physical_device *pdev = device->physical_device;
+   const unsigned gen = fd_dev_gen(&pdev->dev_id);
+
+   return pdev->kgsl_sync_impl_type == TU_KGSL_SYNC_IMPL_TYPE_SYNCOBJ &&
+          (gen == 6 || gen == 8);
+}
+
+/* Context slots are written by the submit thread under submit_mutex before
+ * context_index publishes them, so readers can look them up locklessly.
+ */
+static int
+kgsl_context_slot(struct tu_queue *queue, uint32_t context_id)
+{
+   for (int i = p_atomic_read(&queue->kgsl.context_index); i >= 0; i--) {
+      if (queue->kgsl.contexts[i].id == context_id)
+         return i;
+   }
+   return -1;
+}
+
+/* Whether the context was invalidated: its pending work will never run, so
+ * waits on its timestamps are complete.
+ */
+static bool
+kgsl_context_abandoned(struct tu_queue *queue, uint32_t context_id)
+{
+   if (!kgsl_recovery_enabled(queue->device))
+      return false;
+
+   const int slot = kgsl_context_slot(queue, context_id);
+   return slot >= 0 && p_atomic_read(&queue->kgsl.contexts[slot].invalid);
+}
+
+/* Marks the context invalid if the error says KGSL invalidated it. Returns
+ * false if the error is something else or if the queue cannot move to a new
+ * context, in which case the caller reports device loss. Contexts that ran
+ * traced submits are not replaced: u_trace waits on their fences through
+ * the queue, which would then point at the new context.
+ */
+static bool
+kgsl_record_context_fault(struct tu_queue *queue, uint32_t context_id,
+                          int error)
+{
+   if (!kgsl_recovery_enabled(queue->device) ||
+       (error != EDEADLK && error != ENOENT))
+      return false;
+
+   const int slot = kgsl_context_slot(queue, context_id);
+   if (slot < 0 || slot + 1 == ARRAY_SIZE(queue->kgsl.contexts) ||
+       p_atomic_read(&queue->kgsl.contexts[slot].traced))
+      return false;
+
+   p_atomic_set(&queue->kgsl.contexts[slot].invalid, 1u);
+   return true;
+}
+
+/* Called under submit_mutex. */
+static bool
+kgsl_replace_context(struct tu_queue *queue)
+{
+   const uint32_t index = queue->kgsl.context_index;
+   const uint32_t next = index + 1;
+   if (next == ARRAY_SIZE(queue->kgsl.contexts) ||
+       queue->kgsl.contexts[index].traced)
+      return false;
+
+   uint32_t id;
+   if (kgsl_drawctxt_create_ioctl(queue->device->physical_device->local_fd, &id))
+      return false;
+
+   queue->kgsl.contexts[next] = { .id = id };
+   p_atomic_set(&queue->kgsl.context_index, next);
+   p_atomic_set(&queue->fence, -1);
+   p_atomic_set(&queue->msm_queue_id, id);
+
+   mesa_logw("KGSL context %u was invalidated after a GPU fault, continuing on context %u",
+             queue->kgsl.contexts[index].id, id);
+   return true;
 }
 
 static void kgsl_bo_finish(struct tu_device *dev, struct tu_bo *bo);
@@ -1118,6 +1212,7 @@ struct kgsl_syncobj
    enum kgsl_syncobj_state state;
 
    struct tu_queue *queue;
+   uint32_t context_id;
    uint32_t timestamp;
 
    int fd;
@@ -1178,13 +1273,13 @@ kgsl_syncobj_dup(struct tu_device *device, const struct kgsl_syncobj *s, struct 
 }
 
 static int
-timestamp_to_fd(struct tu_queue *queue, uint32_t timestamp)
+timestamp_to_fd(struct tu_queue *queue, uint32_t context_id, uint32_t timestamp)
 {
    int fd;
    struct kgsl_timestamp_event event = {
       .type = KGSL_TIMESTAMP_EVENT_FENCE,
       .timestamp = timestamp,
-      .context_id = queue->msm_queue_id,
+      .context_id = context_id,
       .priv = &fd,
       .len = sizeof(fd),
    };
@@ -1200,7 +1295,7 @@ static int
 kgsl_syncobj_ts_to_fd(const struct kgsl_syncobj *syncobj)
 {
    assert(syncobj->state == KGSL_SYNCOBJ_STATE_TS);
-   return timestamp_to_fd(syncobj->queue, syncobj->timestamp);
+   return timestamp_to_fd(syncobj->queue, syncobj->context_id, syncobj->timestamp);
 }
 
 /* return true if timestamp a is greater (more recent) then b
@@ -1261,27 +1356,50 @@ kgsl_timestamp_error(
                     operation, context_id, timestamp, error, strerror(error));
 }
 
-static VkResult
-kgsl_poll_timestamp(struct tu_device *device, unsigned int context_id, unsigned int timestamp)
+static int
+kgsl_read_timestamp(struct tu_device *device, uint32_t context_id,
+                    uint32_t type, uint32_t *timestamp)
 {
    struct kgsl_cmdstream_readtimestamp_ctxtid read = {
       .context_id = context_id,
-      .type = KGSL_TIMESTAMP_RETIRED,
+      .type = type,
    };
 
-   if (safe_ioctl(device->fd, IOCTL_KGSL_CMDSTREAM_READTIMESTAMP_CTXTID, &read))
-      return vk_errorf(device, VK_ERROR_UNKNOWN, "KGSL timestamp read failed: context %u, timestamp %u, errno %d (%s)",
-                       context_id, timestamp, errno, strerror(errno));
+   int ret = safe_ioctl(device->fd, IOCTL_KGSL_CMDSTREAM_READTIMESTAMP_CTXTID, &read);
+   if (!ret)
+      *timestamp = read.timestamp;
+   return ret;
+}
 
-   return timestamp_cmp(read.timestamp, timestamp) ? VK_SUCCESS : VK_TIMEOUT;
+static VkResult
+kgsl_poll_timestamp(struct tu_queue *queue, uint32_t context_id, uint32_t timestamp)
+{
+   struct tu_device *device = queue->device;
+   uint32_t retired;
+
+   if (kgsl_read_timestamp(device, context_id, KGSL_TIMESTAMP_RETIRED, &retired)) {
+      const int error = errno;
+      if (kgsl_record_context_fault(queue, context_id, error))
+         return VK_SUCCESS;
+
+      return vk_errorf(device, VK_ERROR_UNKNOWN, "KGSL timestamp read failed: context %u, timestamp %u, errno %d (%s)",
+                       context_id, timestamp, error, strerror(error));
+   }
+
+   return timestamp_cmp(retired, timestamp) ? VK_SUCCESS : VK_TIMEOUT;
 }
 
 /* safe_ioctl is not enough as restarted waits would not adjust the timeout
  * which could lead to waiting substantially longer than requested
  */
 static VkResult
-wait_timestamp_safe(struct tu_device *device, unsigned int context_id, unsigned int timestamp, uint64_t abs_timeout_ns)
+wait_timestamp_safe(struct tu_queue *queue, uint32_t context_id, uint32_t timestamp, uint64_t abs_timeout_ns)
 {
+   struct tu_device *device = queue->device;
+
+   if (kgsl_context_abandoned(queue, context_id))
+      return VK_SUCCESS;
+
    struct kgsl_device_waittimestamp_ctxtid wait = {
       .context_id = context_id,
       .timestamp = timestamp,
@@ -1290,7 +1408,7 @@ wait_timestamp_safe(struct tu_device *device, unsigned int context_id, unsigned 
    while (true) {
       int timeout_ms = get_relative_ms(abs_timeout_ns);
       if (timeout_ms == 0)
-         return kgsl_poll_timestamp(device, context_id, timestamp);
+         return kgsl_poll_timestamp(queue, context_id, timestamp);
 
       wait.timeout = timeout_ms;
       int ret = ioctl(device->fd, IOCTL_KGSL_DEVICE_WAITTIMESTAMP_CTXTID, &wait);
@@ -1298,6 +1416,19 @@ wait_timestamp_safe(struct tu_device *device, unsigned int context_id, unsigned 
          return VK_SUCCESS;
 
       const int error = errno;
+      if (kgsl_record_context_fault(queue, context_id, error))
+         return VK_SUCCESS;
+
+      /* EPROTO reports a GPU fault since the last check, it does not mean
+       * the wait failed. Check the retired timestamp instead.
+       */
+      if (error == EPROTO && kgsl_recovery_enabled(device)) {
+         VkResult result = kgsl_poll_timestamp(queue, context_id, timestamp);
+         if (result != VK_TIMEOUT)
+            return result;
+         continue;
+      }
+
       if (error != EINTR && error != EAGAIN)
          return kgsl_timestamp_error(device, context_id, timestamp, "wait", error);
    }
@@ -1309,7 +1440,8 @@ kgsl_queue_wait_fence(struct tu_queue *queue, uint32_t fence,
 {
    uint64_t abs_timeout_ns = os_time_get_absolute_timeout(timeout_ns);
 
-   return wait_timestamp_safe(queue->device, queue->msm_queue_id, fence, abs_timeout_ns);
+   return wait_timestamp_safe(queue, p_atomic_read(&queue->msm_queue_id),
+                              fence, abs_timeout_ns);
 }
 
 static VkResult
@@ -1359,7 +1491,7 @@ kgsl_syncobj_wait(struct tu_device *device,
       return VK_TIMEOUT;
 
    case KGSL_SYNCOBJ_STATE_TS: {
-      return wait_timestamp_safe(device, s->queue->msm_queue_id, s->timestamp, abs_timeout_ns);
+      return wait_timestamp_safe(s->queue, s->context_id, s->timestamp, abs_timeout_ns);
    }
 
    case KGSL_SYNCOBJ_STATE_FD: {
@@ -1395,6 +1527,7 @@ kgsl_syncobj_wait_any(struct tu_device* device, struct kgsl_syncobj **syncobjs, 
 
    uint32_t num_fds = 0;
    struct tu_queue *queue = NULL;
+   uint32_t context_id = 0;
    struct kgsl_syncobj *sync = NULL;
 
    /* Simple case, we already have a signal one */
@@ -1404,16 +1537,18 @@ kgsl_syncobj_wait_any(struct tu_device* device, struct kgsl_syncobj **syncobjs, 
    kgsl_syncobj_foreach_state(syncobjs, KGSL_SYNCOBJ_STATE_FD)
       num_fds++;
 
-   /* If we have TS from different queues we cannot compare them and would
+   /* If we have TS from different contexts we cannot compare them and would
     * have to convert them into FDs
     */
    bool convert_ts_to_fd = false;
    kgsl_syncobj_foreach_state(syncobjs, KGSL_SYNCOBJ_STATE_TS) {
-      if (queue != NULL && sync->queue != queue) {
+      if (kgsl_context_abandoned(sync->queue, sync->context_id))
+         return VK_SUCCESS;
+
+      if (queue != NULL && sync->context_id != context_id)
          convert_ts_to_fd = true;
-         break;
-      }
       queue = sync->queue;
+      context_id = sync->context_id;
    }
 
    /* If we have no FD nor TS syncobjs then we can return immediately */
@@ -1434,9 +1569,13 @@ kgsl_syncobj_wait_any(struct tu_device* device, struct kgsl_syncobj **syncobjs, 
    if (convert_ts_to_fd) {
       kgsl_syncobj_foreach_state(syncobjs, KGSL_SYNCOBJ_STATE_TS) {
          struct pollfd *poll_fd = static_cast<struct pollfd *>(u_vector_add(&poll_fds));
-         poll_fd->fd = timestamp_to_fd(sync->queue, sync->timestamp);
+         poll_fd->fd = kgsl_syncobj_ts_to_fd(sync);
          if (poll_fd->fd < 0) {
-            result = kgsl_sync_error(device, "timestamp fence creation", errno);
+            const int error = errno;
+            if (kgsl_record_context_fault(sync->queue, sync->context_id, error))
+               result = VK_SUCCESS;
+            else
+               result = kgsl_sync_error(device, "timestamp fence creation", error);
             goto finish;
          }
          owned_fds++;
@@ -1454,9 +1593,13 @@ kgsl_syncobj_wait_any(struct tu_device* device, struct kgsl_syncobj **syncobjs, 
 
       if (num_fds && queue) {
          struct pollfd *poll_fd = static_cast<struct pollfd *>(u_vector_add(&poll_fds));
-         poll_fd->fd = timestamp_to_fd(queue, lowest_timestamp);
+         poll_fd->fd = timestamp_to_fd(queue, context_id, lowest_timestamp);
          if (poll_fd->fd < 0) {
-            result = kgsl_sync_error(device, "timestamp fence creation", errno);
+            const int error = errno;
+            if (kgsl_record_context_fault(queue, context_id, error))
+               result = VK_SUCCESS;
+            else
+               result = kgsl_sync_error(device, "timestamp fence creation", error);
             goto finish;
          }
          owned_fds++;
@@ -1473,7 +1616,7 @@ kgsl_syncobj_wait_any(struct tu_device* device, struct kgsl_syncobj **syncobjs, 
    }
 
    if (!use_poll) {
-      result = wait_timestamp_safe(device, queue->msm_queue_id, lowest_timestamp, MIN2(abs_timeout_ns, INT64_MAX));
+      result = wait_timestamp_safe(queue, context_id, lowest_timestamp, MIN2(abs_timeout_ns, INT64_MAX));
    } else {
       int ret, i;
 
@@ -1536,9 +1679,21 @@ kgsl_syncobj_export(struct tu_device *device, struct kgsl_syncobj *s, int *pFd)
    }
 
    case KGSL_SYNCOBJ_STATE_TS: {
+      /* An abandoned context's work never runs: export as signaled. */
+      if (kgsl_context_abandoned(s->queue, s->context_id)) {
+         *pFd = -1;
+         return VK_SUCCESS;
+      }
+
       int fd = kgsl_syncobj_ts_to_fd(s);
-      if (fd < 0)
-         return kgsl_sync_error(device, "timestamp fence export", errno);
+      if (fd < 0) {
+         const int error = errno;
+         if (kgsl_record_context_fault(s->queue, s->context_id, error)) {
+            *pFd = -1;
+            return VK_SUCCESS;
+         }
+         return kgsl_sync_error(device, "timestamp fence export", error);
+      }
       *pFd = fd;
       return VK_SUCCESS;
    }
@@ -1577,7 +1732,9 @@ kgsl_syncobj_merge(struct tu_device *device,
 
    for (uint32_t i = 0; i < count; ++i) {
       const struct kgsl_syncobj *sync = syncobjs[i];
-      if (sync->state == KGSL_SYNCOBJ_STATE_SIGNALED)
+      if (sync->state == KGSL_SYNCOBJ_STATE_SIGNALED ||
+          (sync->state == KGSL_SYNCOBJ_STATE_TS &&
+           kgsl_context_abandoned(sync->queue, sync->context_id)))
          continue;
       if (sync->state == KGSL_SYNCOBJ_STATE_UNSIGNALED) {
          kgsl_syncobj_reset(&ret);
@@ -1593,14 +1750,15 @@ kgsl_syncobj_merge(struct tu_device *device,
          continue;
       }
 
-      if (ret.state == KGSL_SYNCOBJ_STATE_TS && sync->state == KGSL_SYNCOBJ_STATE_TS && ret.queue == sync->queue) {
-         /* On the same queue we can pick the highest TS, since we wait for all. */
+      if (ret.state == KGSL_SYNCOBJ_STATE_TS && sync->state == KGSL_SYNCOBJ_STATE_TS &&
+          ret.context_id == sync->context_id) {
+         /* On the same context we can pick the highest TS, since we wait for all. */
          ret.timestamp = max_ts(ret.timestamp, sync->timestamp);
          continue;
       }
 
       if (ret.state == KGSL_SYNCOBJ_STATE_TS) {
-         /* Queues don't match or sync is an FD - convert aggregate `ret` to FD. */
+         /* Contexts don't match or sync is an FD - convert aggregate `ret` to FD. */
          int fd = kgsl_syncobj_ts_to_fd(&ret);
          if (fd < 0) {
             result = kgsl_sync_error(device, "timestamp fence creation", errno);
@@ -2443,6 +2601,16 @@ kgsl_queue_submit_syncobj(struct tu_queue *queue, void *_submit,
       profiling.start_ts = tu_perfetto_begin_submit();
 #endif
 
+   if (kgsl_context_abandoned(queue, queue->msm_queue_id) &&
+       !kgsl_replace_context(queue)) {
+      return vk_device_set_lost(&queue->device->vk,
+                                "KGSL context %u was invalidated and cannot be replaced",
+                                queue->msm_queue_id);
+   }
+
+   if (u_trace_submission_data)
+      p_atomic_set(&queue->kgsl.contexts[queue->kgsl.context_index].traced, 1u);
+
    if (submit->commands.size == 0 && submit->bind_cmds.size == 0) {
       /* This handles the case where we have a wait and no commands to submit.
        * It is necessary to handle this case separately as the kernel will not
@@ -2462,7 +2630,8 @@ kgsl_queue_submit_syncobj(struct tu_queue *queue, void *_submit,
          last_submit_sync = (struct kgsl_syncobj) {
             .state = KGSL_SYNCOBJ_STATE_TS,
             .queue = queue,
-            .timestamp = queue->fence,
+            .context_id = queue->msm_queue_id,
+            .timestamp = (uint32_t) queue->fence,
          };
       else
          last_submit_sync = (struct kgsl_syncobj) {
@@ -2548,7 +2717,7 @@ kgsl_queue_submit_syncobj(struct tu_queue *queue, void *_submit,
       break;
 
    case KGSL_SYNCOBJ_STATE_TS:
-      ts.context_id = wait_sync.queue->msm_queue_id;
+      ts.context_id = wait_sync.context_id;
       ts.timestamp = wait_sync.timestamp;
 
       has_sync = true;
@@ -2608,10 +2777,38 @@ kgsl_queue_submit_syncobj(struct tu_queue *queue, void *_submit,
 
       ret = safe_ioctl(queue->device->physical_device->local_fd,
                        IOCTL_KGSL_GPU_COMMAND, &req);
+      int error = ret ? errno : 0;
 
-      const int error = errno;
-      /* EPROTO - Device faulted since the last check. */
+      /* KGSL rejects a submit on an invalidated context before queueing
+       * anything, so it can be sent again on a new context. A wait on the
+       * invalidated context is dropped: that work will never run.
+       */
+      if (ret && kgsl_record_context_fault(queue, req.context_id, error) &&
+          kgsl_replace_context(queue)) {
+         if (wait_sync.state == KGSL_SYNCOBJ_STATE_TS &&
+             kgsl_context_abandoned(wait_sync.queue, wait_sync.context_id))
+            req.numsyncs = 0;
+
+         req.context_id = queue->msm_queue_id;
+         req.timestamp = 0;
+         ret = safe_ioctl(queue->device->physical_device->local_fd,
+                          IOCTL_KGSL_GPU_COMMAND, &req);
+         error = ret ? errno : 0;
+      }
+
+      /* EPROTO - Device faulted since the last check. The submit was queued,
+       * but its timestamp is not returned: read it back.
+       */
       profiling_submitted = profiling.cmd_obj.size && (ret == 0 || error == EPROTO);
+      if (ret && error == EPROTO && kgsl_recovery_enabled(queue->device) &&
+          !kgsl_read_timestamp(queue->device, req.context_id,
+                               KGSL_TIMESTAMP_QUEUED, &req.timestamp)) {
+         const uint32_t previous = (uint32_t) queue->fence;
+         if (queue->fence < 0 ? req.timestamp != 0 :
+             req.timestamp != previous && timestamp_cmp(req.timestamp, previous))
+            ret = 0;
+      }
+
       if (ret) {
          kgsl_syncobj_destroy(&wait_sync);
          result = vk_device_set_lost(&queue->device->vk, "submit failed: %s\n", strerror(error));
@@ -2677,6 +2874,7 @@ kgsl_queue_submit_syncobj(struct tu_queue *queue, void *_submit,
       kgsl_syncobj_reset(signal_sync);
       signal_sync->state = KGSL_SYNCOBJ_STATE_TS;
       signal_sync->queue = queue;
+      signal_sync->context_id = queue->msm_queue_id;
       signal_sync->timestamp = timestamp;
    }
 
@@ -3296,9 +3494,18 @@ kgsl_device_check_status(struct tu_device *device)
          * KGSL_CTX_STAT_* for the worst reset that happened since the last time it
          * was queried on that queue.
          */
-         uint32_t value = device->queues[i][q].msm_queue_id;
+         struct tu_queue *queue = &device->queues[i][q];
+         const uint32_t context_id = p_atomic_read(&queue->msm_queue_id);
+         if (kgsl_context_abandoned(queue, context_id))
+            continue;
+
+         uint32_t value = context_id;
          VkResult status = get_kgsl_prop(device->fd, KGSL_PROP_GPU_RESET_STAT,
                                        &value, sizeof(value));
+         /* A wait may have found the context invalidated meanwhile. */
+         if (kgsl_context_abandoned(queue, context_id))
+            continue;
+
          if (status != VK_SUCCESS)
             return vk_device_set_lost(&device->vk, "Failed to get GPU reset status");
 
