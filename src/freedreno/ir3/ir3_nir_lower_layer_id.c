@@ -19,8 +19,10 @@ nir_lower_layer_id(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
       return false;
    b->cursor = nir_before_instr(&intr->instr);
 
-   if (state->layer_location == ~0)
+   if (state->layer_location == ~0) {
       state->layer_location = b->shader->num_inputs++;
+      b->shader->info.inputs_read |= VARYING_BIT_LAYER;
+   }
 
    nir_intrinsic_instr *load_input = nir_intrinsic_instr_create(b->shader, nir_intrinsic_load_input);
    nir_intrinsic_set_base(load_input, state->layer_location);

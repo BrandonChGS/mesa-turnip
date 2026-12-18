@@ -5269,11 +5269,22 @@ setup_frag_inputs(struct ir3_context *ctx)
        util_bitcount64(builtin_per_prim_inputs(ctx))) * 4;
 }
 
+/* Fragment shaders behind a mesh shader or with per-primitive inputs place
+ * per-primitive inputs after the others, in slot order. Every other shader
+ * uses the NIR bases.
+ */
+static bool
+recompute_frag_inputs(struct ir3_context *ctx)
+{
+   return ctx->so->type == MESA_SHADER_FRAGMENT &&
+          (ctx->so->key.mesh_inlocs || ctx->s->info.per_primitive_inputs);
+}
+
 static unsigned
 input_loc(struct ir3_context *ctx, nir_intrinsic_instr *intr)
 {
    unsigned slot = nir_intrinsic_io_semantics(intr).location;
-   if (ctx->so->type == MESA_SHADER_FRAGMENT) {
+   if (recompute_frag_inputs(ctx)) {
       if (slot == VARYING_SLOT_VIEWPORT || slot == VARYING_SLOT_LAYER ||
                slot == VARYING_SLOT_PRIMITIVE_SHADING_RATE) {
          return util_bitcount64(non_per_prim_inputs(ctx)) +
@@ -5294,7 +5305,7 @@ input_loc(struct ir3_context *ctx, nir_intrinsic_instr *intr)
 static unsigned
 num_inputs(struct ir3_context *ctx)
 {
-   if (ctx->so->type == MESA_SHADER_FRAGMENT) {
+   if (recompute_frag_inputs(ctx)) {
       return util_bitcount64(non_per_prim_inputs(ctx)) +
          util_bitcount64(builtin_per_prim_inputs(ctx)) +
          util_bitcount64(per_prim_inputs(ctx));
