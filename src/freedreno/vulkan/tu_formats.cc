@@ -283,13 +283,17 @@ tu_physical_device_get_format_properties(
    }
 
    /* R32G32B32_SFLOAT images are linear and copied and cleared row by row
-    * as bytes, which makes them usable as sampled images.
+    * as bytes, which makes them usable as sampled images. Opt-in, since
+    * every copy and clear of them runs one blit per row.
     */
-   if (supported_tex && vk_format == VK_FORMAT_R32G32B32_SFLOAT) {
+   if (supported_tex && vk_format == VK_FORMAT_R32G32B32_SFLOAT &&
+       physical_device->instance->drirc.misc.rgb32_sampled) {
       optimal |= VK_FORMAT_FEATURE_2_TRANSFER_SRC_BIT |
                  VK_FORMAT_FEATURE_2_TRANSFER_DST_BIT |
-                 VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_BIT |
-                 VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+                 VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_BIT;
+      if (tu_format_linear_filtering_supported(physical_device,
+                                               VK_FORMAT_R32G32B32A32_SFLOAT))
+         optimal |= VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
    }
 
    if (supported_color) {

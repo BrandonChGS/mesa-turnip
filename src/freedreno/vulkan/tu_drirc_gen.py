@@ -140,6 +140,9 @@ def declare_options():
         B("tu_shader_untyped_pointers", False,
           "Expose VK_KHR_shader_untyped_pointers",
           c_name="shader_untyped_pointers"),
+        B("tu_rgb32_sampled", False,
+          "Allow sampling, linear filtering and transfers of R32G32B32_SFLOAT images",
+          c_name="rgb32_sampled"),
 
         B("tu_enable_texel_buffer_emulation", False,
           "Emulate texel buffers to allow a higher limit for elements that is in line with what some D3D12 games expect",
