@@ -2389,7 +2389,14 @@ tu6_emit_xs(struct tu_crb &crb,
       crb.add(A6XX_SP_PS_PVT_MEM_STACK_OFFSET(.offset = pvtmem->per_sp_size));
       if (CHIP >= A7XX)
          crb.add(SP_PS_VGS_CNTL(A7XX, 0));
-      if (CHIP >= A8XX) {
+      /* Only barycentric and per-vertex inputs and the native mesh program
+       * state set SP_PS_HYSTERESIS, so only reset it when one of them can
+       * have run.
+       */
+      if (CHIP >= A8XX &&
+          (xs->per_vertex_inputs || xs->bary_coord ||
+           device->vk.enabled_features.fragmentShaderBarycentric ||
+           device->physical_device->mesh_shader_mode == TU_MESH_SHADER_NATIVE)) {
          crb.add(SP_PS_HYSTERESIS(CHIP,
             .dword = COND(xs->per_vertex_inputs || xs->bary_coord,
                           0x100 | A8XX_SP_PS_HYSTERESIS_BARYCOORD) |
