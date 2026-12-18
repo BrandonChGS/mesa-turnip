@@ -4339,7 +4339,7 @@ tu6_blend_size(struct tu_device *dev,
 {
    unsigned num_rts = alpha_to_coverage_enable ?
       MAX2(cb->attachment_count, 1) : cb->attachment_count;
-   return 8 + 5 * num_rts;
+   return 8 + (CHIP >= A8XX ? 2 : 0) + 5 * num_rts;
 }
 
 template <chip CHIP>
@@ -4408,6 +4408,7 @@ tu6_emit_blend(struct tu_cs *cs,
                                           .sample_mask = sample_mask));
 
    unsigned num_remapped_rts = 0;
+   uint32_t lrz_color_comp_mask = 0;
    for (unsigned i = 0; i < num_rts; i++) {
       if (cal->color_map[i] == MESA_VK_ATTACHMENT_UNUSED)
          continue;
@@ -4415,6 +4416,8 @@ tu6_emit_blend(struct tu_cs *cs,
       num_remapped_rts = MAX2(num_remapped_rts, remapped_idx + 1);
       const struct vk_color_blend_attachment_state *att = &cb->attachments[i];
       if ((cb->color_write_enables & (1u << i)) && i < cb->attachment_count) {
+         if (CHIP >= A8XX && remapped_idx < 8)
+            lrz_color_comp_mask |= (att->write_mask & 0xf) << (remapped_idx * 4);
          const enum a3xx_rb_blend_opcode color_op = tu6_blend_op(att->color_blend_op);
          const enum adreno_rb_blend_factor src_color_factor =
             tu6_blend_factor(static_cast<VkBlendFactor>(att->src_color_blend_factor));
@@ -4467,6 +4470,8 @@ tu6_emit_blend(struct tu_cs *cs,
    }
    tu_cs_emit_regs(cs, A6XX_SP_PS_MRT_CNTL(.mrt = num_remapped_rts));
    tu_cs_emit_regs(cs, A6XX_RB_PS_MRT_CNTL(.mrt = num_remapped_rts));
+   if (CHIP >= A8XX)
+      tu_cs_emit_regs(cs, GRAS_LRZ_COLOR_COMP_MASK(CHIP, .dword = lrz_color_comp_mask));
 }
 
 static const enum mesa_vk_dynamic_graphics_state tu_blend_constants_state[] = {
