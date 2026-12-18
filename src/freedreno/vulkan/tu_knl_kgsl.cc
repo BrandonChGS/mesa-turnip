@@ -3530,6 +3530,23 @@ kgsl_device_check_status(struct tu_device *device)
 
          if (value != KGSL_CTX_STAT_NO_ERROR &&
             value != KGSL_CTX_STAT_INNOCENT_CONTEXT_RESET_EXT) {
+            /* The fault may have invalidated the context before any wait or
+             * submit saw it: a wait on it then fails at once, and the queue
+             * can move to a new context. A timeout of 0 would wait forever.
+             */
+            const int fence = p_atomic_read(&queue->fence);
+            if (kgsl_recovery_enabled(device) && fence >= 0) {
+               struct kgsl_device_waittimestamp_ctxtid wait = {
+                  .context_id = context_id,
+                  .timestamp = (uint32_t) fence,
+                  .timeout = 1,
+               };
+               if (ioctl(device->fd, IOCTL_KGSL_DEVICE_WAITTIMESTAMP_CTXTID,
+                         &wait) &&
+                   kgsl_record_context_fault(queue, context_id, errno))
+                  continue;
+            }
+
             return vk_device_set_lost(&device->vk, "GPU faulted or hung");
          }
       }
