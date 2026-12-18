@@ -2750,6 +2750,13 @@ tu_pipeline_builder_compile_shaders(struct tu_pipeline_builder *builder,
             break;
          }
       }
+
+      /* A monolithic pipeline compiles its fragment shader here, before it
+       * is known whether it reads per-vertex inputs.
+       */
+      if (!builder->num_libraries &&
+          (builder->active_stages & VK_SHADER_STAGE_FRAGMENT_BIT))
+         link_fs_primitive = true;
    }
 
    /* A fragment shader behind a native mesh shader reads its inputs where
