@@ -1223,10 +1223,6 @@ ir3_nir_post_finalize(struct ir3_shader *shader)
       bool progress = false;
       NIR_PASS(progress, s, ir3_nir_lower_subgroup_id_cs, shader);
 
-      /* Half-wave subgroup ids assume invocations are laid out linearly. */
-      if (shader->options.api_wavesize == IR3_HALF_ONLY)
-         shader->cs.force_linear_dispatch = true;
-
       if (s->info.derivative_group == DERIVATIVE_GROUP_LINEAR)
          shader->cs.force_linear_dispatch = true;
 

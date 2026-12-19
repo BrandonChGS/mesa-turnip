@@ -992,6 +992,19 @@ build_half_read_first(nir_builder *b, nir_def *val)
    return build_half_read(b, val, first);
 }
 
+static nir_def *
+build_half_read_invocation(nir_builder *b, nir_def *val, nir_def *index)
+{
+   nir_def *first[2], *indices[2];
+   build_half_first(b, first);
+   for (unsigned i = 0; i < 2; i++) {
+      nir_def *id = nir_read_invocation(b, index, first[i]);
+      indices[i] = nir_iadd_imm(b, nir_iand_imm(b, id, HALF_SUBGROUP_SIZE - 1),
+                                i * HALF_SUBGROUP_SIZE);
+   }
+   return build_half_read(b, val, indices);
+}
+
 /* The upper half scans with the lower half replaced by the identity, which
  * leaves the lower half's own scan unchanged.
  */
@@ -1036,49 +1049,6 @@ build_num_half_subgroups(nir_builder *b)
                        HALF_SUBGROUP_SIZE);
 }
 
-/* Shuffle within the half of the current invocation. */
-static nir_def *
-build_half_shuffle(nir_builder *b, nir_def *val, nir_def *index)
-{
-   nir_def *half_base = nir_iand_imm(b, nir_load_subgroup_invocation(b),
-                                     HALF_SUBGROUP_SIZE);
-   nir_def *id = nir_ior(b, nir_iand_imm(b, index, HALF_SUBGROUP_SIZE - 1),
-                         half_base);
-   return nir_shuffle(b, val, id);
-}
-
-static nir_def *
-build_half_relative_shuffle(nir_builder *b, nir_intrinsic_instr *intr)
-{
-   nir_def *id = half_invocation(b);
-   nir_def *delta = intr->src[1].ssa;
-   nir_def *index;
-
-   switch (intr->intrinsic) {
-   case nir_intrinsic_shuffle_up:
-      index = nir_isub(b, id, delta);
-      break;
-   case nir_intrinsic_shuffle_down:
-      index = nir_iadd(b, id, delta);
-      break;
-   case nir_intrinsic_shuffle_xor:
-      index = nir_ixor(b, id, delta);
-      break;
-   case nir_intrinsic_rotate: {
-      unsigned cluster_size = nir_intrinsic_cluster_size(intr);
-      if (!cluster_size || cluster_size > HALF_SUBGROUP_SIZE)
-         cluster_size = HALF_SUBGROUP_SIZE;
-      index = nir_ior(b, nir_iand_imm(b, nir_iadd(b, id, delta), cluster_size - 1),
-                      nir_iand_imm(b, id, ~(cluster_size - 1)));
-      break;
-   }
-   default:
-      UNREACHABLE("not a relative shuffle");
-   }
-
-   return build_half_shuffle(b, intr->src[0].ssa, index);
-}
-
 static nir_def *
 build_half_vote_eq(nir_builder *b, nir_intrinsic_instr *intr)
 {
@@ -1101,29 +1071,6 @@ static bool
 lower_half_subgroup_intrinsic(nir_builder *b, nir_intrinsic_instr *intr,
                               void *data)
 {
-   const bool *single_half = data;
-
-   /* When the whole workgroup fits in the lower half, the upper half has no
-    * invocations, so only the values that describe the subgroup itself
-    * change.
-    */
-   if (*single_half) {
-      switch (intr->intrinsic) {
-      case nir_intrinsic_load_subgroup_size:
-      case nir_intrinsic_load_subgroup_invocation:
-      case nir_intrinsic_load_subgroup_id:
-      case nir_intrinsic_load_num_subgroups:
-      case nir_intrinsic_load_subgroup_eq_mask:
-      case nir_intrinsic_load_subgroup_ge_mask:
-      case nir_intrinsic_load_subgroup_gt_mask:
-      case nir_intrinsic_load_subgroup_le_mask:
-      case nir_intrinsic_load_subgroup_lt_mask:
-         break;
-      default:
-         return false;
-      }
-   }
-
    b->cursor = nir_before_instr(&intr->instr);
 
    nir_def *res;
@@ -1196,22 +1143,21 @@ lower_half_subgroup_intrinsic(nir_builder *b, nir_intrinsic_instr *intr,
       res = build_half_read_first(b, intr->src[0].ssa);
       break;
    case nir_intrinsic_read_invocation:
-      res = build_half_shuffle(b, intr->src[0].ssa, intr->src[1].ssa);
+      res = build_half_read_invocation(b, intr->src[0].ssa, intr->src[1].ssa);
       break;
    case nir_intrinsic_inclusive_scan:
    case nir_intrinsic_exclusive_scan:
       res = build_half_scan(b, intr);
       break;
-   case nir_intrinsic_shuffle:
-      res = build_half_shuffle(b, intr->src[0].ssa, intr->src[1].ssa);
+   case nir_intrinsic_shuffle: {
+      nir_def *base = nir_iand_imm(b, nir_load_subgroup_invocation(b),
+                                   ~(HALF_SUBGROUP_SIZE - 1));
+      nir_def *id = nir_iand_imm(b, intr->src[1].ssa, HALF_SUBGROUP_SIZE - 1);
+      res = nir_shuffle(b, intr->src[0].ssa, nir_ior(b, base, id));
       break;
-   case nir_intrinsic_shuffle_up:
-   case nir_intrinsic_shuffle_down:
-   case nir_intrinsic_shuffle_xor:
-   case nir_intrinsic_rotate:
-      res = build_half_relative_shuffle(b, intr);
-      break;
-   case nir_intrinsic_reduce: {
+   }
+   case nir_intrinsic_reduce:
+   case nir_intrinsic_rotate: {
       unsigned cluster_size = nir_intrinsic_cluster_size(intr);
       if (cluster_size && cluster_size <= HALF_SUBGROUP_SIZE)
          return false;
@@ -1219,7 +1165,9 @@ lower_half_subgroup_intrinsic(nir_builder *b, nir_intrinsic_instr *intr,
       return true;
    }
    default:
-      /* Quad operations never leave the half. */
+      /* Relative shuffles and quad operations never leave the half for
+       * defined results.
+       */
       return false;
    }
 
@@ -1230,13 +1178,8 @@ lower_half_subgroup_intrinsic(nir_builder *b, nir_intrinsic_instr *intr,
 bool
 ir3_nir_lower_half_subgroups(nir_shader *nir)
 {
-   bool single_half = nir->info.stage == MESA_SHADER_COMPUTE &&
-                      !nir->info.workgroup_size_variable &&
-                      nir_static_workgroup_size(nir) <= HALF_SUBGROUP_SIZE;
-
    bool progress = nir_shader_intrinsics_pass(nir, lower_half_subgroup_intrinsic,
-                                              nir_metadata_control_flow,
-                                              &single_half);
+                                              nir_metadata_control_flow, NULL);
 
    /* Subgroup intrinsics now refer to the whole wave. */
    nir->info.api_subgroup_size = 2 * HALF_SUBGROUP_SIZE;
