@@ -333,9 +333,10 @@ sc_plane_fits(const struct sc_plane *pl)
  * compressed one whose layout cannot be expressed.
  */
 static const char *
-sc_query_basic_info(struct sc_gralloc *gr, const native_handle_t *handle,
+sc_query_basic_info(struct sc_gralloc *gr, struct u_gralloc_buffer_handle *hnd,
                     struct u_gralloc_buffer_basic_info *out, bool *compressed)
 {
+   const native_handle_t *handle = hnd->handle;
    uint32_t fourcc;
    uint64_t modifier;
 
@@ -379,24 +380,46 @@ sc_query_basic_info(struct sc_gralloc *gr, const native_handle_t *handle,
    if (*compressed) {
 #ifdef HAS_FREEDRENO
       /*
-       * Qualcomm UBWC color buffer described as two planes: first the UBWC
-       * metadata (no color components), then the pixel data with the color
-       * components, in the same dma-buf.  Turnip takes this as a single
-       * plane that starts at the metadata and has the pixel row pitch.
+       * Two Qualcomm UBWC color layouts are understood, both reported to
+       * turnip as one QCOM_COMPRESSED plane:
+       *
+       * - one RGB(A) plane whose offset is the size of the UBWC metadata in
+       *   front of it.  This is reported like u_gralloc_qcom does: offset 0
+       *   (the start of the metadata, where turnip lays it out itself) and
+       *   a stride of pixel_stride * bpp of the HAL format.
+       * - two planes, the UBWC metadata (no color components) followed by
+       *   the RGB(A) pixel data in the same dma-buf: offset of the metadata
+       *   plane, row pitch of the pixel plane.
        */
-      const struct sc_plane *meta = &planes[0];
-      const struct sc_plane *pixels = &planes[1];
-      if (count != 2 || (meta->components & SC_COMP_COLOR) ||
-          !(pixels->components & SC_COMP_RGBA) ||
-          (pixels->components & (SC_COMP_COLOR & ~SC_COMP_RGBA)) ||
-          meta->offset >= pixels->offset)
-         return "compressed buffer with an unexpected plane layout";
+      if (count == 1) {
+         const struct sc_plane *pixels = &planes[0];
+         if (!(pixels->components & SC_COMP_RGBA) ||
+             (pixels->components & (SC_COMP_COLOR & ~SC_COMP_RGBA)))
+            return "compressed single plane without RGB components";
+
+         int stride =
+            hnd->pixel_stride * get_hal_format_bpp(hnd->hal_format);
+         if (stride <= 0)
+            stride = (int)pixels->stride;
+
+         out->offsets[0] = 0;
+         out->strides[0] = stride;
+      } else {
+         const struct sc_plane *meta = &planes[0];
+         const struct sc_plane *pixels = &planes[1];
+         if (count != 2 || (meta->components & SC_COMP_COLOR) ||
+             !(pixels->components & SC_COMP_RGBA) ||
+             (pixels->components & (SC_COMP_COLOR & ~SC_COMP_RGBA)) ||
+             meta->offset >= pixels->offset)
+            return "compressed buffer with an unexpected plane layout";
+
+         out->offsets[0] = (int)meta->offset;
+         out->strides[0] = (int)pixels->stride;
+      }
 
       out->modifier = DRM_FORMAT_MOD_QCOM_COMPRESSED;
       out->num_planes = 1;
       out->fds[0] = handle->data[0];
-      out->offsets[0] = (int)meta->offset;
-      out->strides[0] = (int)pixels->stride;
 #else
       return "compressed buffer";
 #endif
@@ -442,7 +465,7 @@ sc_get_buffer_basic_info(struct u_gralloc *gralloc,
    struct u_gralloc_buffer_basic_info info = {0};
    bool compressed;
    const char *reason =
-      sc_query_basic_info(gr, hnd->handle, &info, &compressed);
+      sc_query_basic_info(gr, hnd, &info, &compressed);
    if (!reason) {
       *out = info;
       return 0;
