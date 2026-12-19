@@ -12,6 +12,11 @@
 
 #include "tu_common.h"
 
+/* Draw contexts a KGSL queue can move past after GPU faults before the device
+ * is lost.
+ */
+#define TU_KGSL_MAX_OLD_CONTEXTS 16
+
 enum tu_queue_type
 {
    TU_QUEUE_GFX,
@@ -44,6 +49,18 @@ struct tu_queue
        * a notification and waits on an invalidated draw context complete.
        */
       bool fault_recovery;
+
+      /* The current draw context ran sparse binds or traced submits, so it
+       * is not replaced when it gets invalidated.
+       */
+      bool context_unrecoverable;
+
+      /* Draw contexts replaced after being invalidated. They are destroyed
+       * with the queue, so that their ids, which syncobjs may still
+       * reference, are not reused in the meantime.
+       */
+      uint32_t old_context_count;
+      uint32_t old_context_ids[TU_KGSL_MAX_OLD_CONTEXTS];
    } kgsl;
 };
 VK_DEFINE_HANDLE_CASTS(tu_queue, vk.base, VkQueue, VK_OBJECT_TYPE_QUEUE)

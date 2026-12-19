@@ -178,6 +178,8 @@ static int
 kgsl_submitqueue_new(struct tu_device *dev, struct tu_queue *queue)
 {
    queue->kgsl.fault_recovery = kgsl_fault_recovery_supported(dev);
+   queue->kgsl.context_unrecoverable = false;
+   queue->kgsl.old_context_count = 0;
 
    int ret = kgsl_drawctxt_create_ioctl(dev->physical_device->local_fd, &queue->msm_queue_id);
    if (ret)
@@ -202,6 +204,9 @@ fail:
 static void
 kgsl_submitqueue_close(struct tu_device *dev, struct tu_queue *queue)
 {
+   for (uint32_t i = 0; i < queue->kgsl.old_context_count; i++)
+      kgsl_drawctxt_destroy_ioctl(dev->physical_device->local_fd,
+                                  queue->kgsl.old_context_ids[i]);
    if (queue->msm_queue_id)
       kgsl_drawctxt_destroy_ioctl(dev->physical_device->local_fd, queue->msm_queue_id);
    if (queue->kgsl.aux_queue_id)
@@ -2561,6 +2566,39 @@ kgsl_submit_eproto_timestamp(struct tu_queue *queue, uint32_t *timestamp)
    return 0;
 }
 
+static bool
+kgsl_queue_can_replace_context(const struct tu_queue *queue)
+{
+   return queue->kgsl.fault_recovery && !queue->kgsl.context_unrecoverable &&
+          queue->kgsl.old_context_count < TU_KGSL_MAX_OLD_CONTEXTS;
+}
+
+/* Moves the queue to a new draw context after KGSL invalidated the current
+ * one following a GPU fault. Must be called with submit_mutex held.
+ */
+static bool
+kgsl_queue_replace_context(struct tu_queue *queue)
+{
+   if (!kgsl_queue_can_replace_context(queue))
+      return false;
+
+   uint32_t old_id = queue->msm_queue_id, new_id;
+   if (kgsl_drawctxt_create_ioctl(queue->device->physical_device->local_fd, &new_id))
+      return false;
+
+   mesa_logw("kgsl: draw context %u was invalidated after a GPU fault, "
+             "continuing on draw context %u", old_id, new_id);
+
+   queue->kgsl.old_context_ids[queue->kgsl.old_context_count++] = old_id;
+   p_atomic_set(&queue->msm_queue_id, new_id);
+
+   /* The last submit's timestamp belongs to the old context, where it counts
+    * as signaled. Nothing has been submitted to the new one yet.
+    */
+   p_atomic_set(&queue->fence, -1);
+   return true;
+}
+
 static VkResult
 kgsl_queue_submit_syncobj(struct tu_queue *queue, void *_submit,
                           struct vk_sync_wait *waits, uint32_t wait_count,
@@ -2654,6 +2692,17 @@ kgsl_queue_submit_syncobj(struct tu_queue *queue, void *_submit,
    if (submit->bind_cmds.size != 0)
       kgsl_bind_finalize(submit);
 
+   /* Neither survives moving to a new draw context, so a context that ran
+    * them is not replaced:
+    * - Invalidation drops the commands still queued on the context,
+    *   including binds already reported as submitted, which would leave the
+    *   application with sparse bindings that silently never happened.
+    * - Trace results are later waited on by (queue, fence) alone, which
+    *   would be checked against the wrong context.
+    */
+   if (submit->bind_cmds.size != 0 || u_trace_submission_data)
+      queue->kgsl.context_unrecoverable = true;
+
    const struct kgsl_syncobj *wait_semaphores[wait_count];
    for (uint32_t i = 0; i < wait_count; i++) {
       wait_semaphores[i] = &container_of(waits[i].sync, struct vk_kgsl_syncobj, vk)->syncobj;
@@ -2740,16 +2789,36 @@ kgsl_queue_submit_syncobj(struct tu_queue *queue, void *_submit,
          req.numobjs = 1;
       }
 
-      ret = safe_ioctl(queue->device->physical_device->local_fd,
-                       IOCTL_KGSL_GPU_COMMAND, &req);
+      int error;
+      for (unsigned attempt = 0;; attempt++) {
+         ret = safe_ioctl(queue->device->physical_device->local_fd,
+                          IOCTL_KGSL_GPU_COMMAND, &req);
 
-      int error = ret ? errno : 0;
-      /* EPROTO - Device faulted since the last check. */
-      profiling_submitted = profiling.cmd_obj.size && (ret == 0 || error == EPROTO);
-      if (ret && error == EPROTO && queue->kgsl.fault_recovery) {
-         error = kgsl_submit_eproto_timestamp(queue, &req.timestamp);
-         ret = error ? -1 : 0;
+         error = ret ? errno : 0;
+         /* EPROTO - Device faulted since the last check. */
+         profiling_submitted = profiling.cmd_obj.size && (ret == 0 || error == EPROTO);
+         if (ret && error == EPROTO && queue->kgsl.fault_recovery) {
+            error = kgsl_submit_eproto_timestamp(queue, &req.timestamp);
+            ret = error ? -1 : 0;
+         }
+
+         /* EDEADLK - the context was invalidated after a GPU fault, ENOENT -
+          * it is gone. Nothing was queued: retry once on a new context.
+          */
+         if (ret && attempt == 0 && (error == EDEADLK || error == ENOENT)) {
+            const uint32_t old_id = queue->msm_queue_id;
+            if (kgsl_queue_replace_context(queue)) {
+               req.context_id = queue->msm_queue_id;
+               /* Everything on the old context counts as signaled. */
+               if (has_sync && sync.type == KGSL_CMD_SYNCPOINT_TYPE_TIMESTAMP &&
+                   ts.context_id == old_id)
+                  req.numsyncs = 0;
+               continue;
+            }
+         }
+         break;
       }
+
       if (ret) {
          kgsl_syncobj_destroy(&wait_sync);
          result = vk_device_set_lost(&queue->device->vk, "submit failed: %s\n", strerror(error));
