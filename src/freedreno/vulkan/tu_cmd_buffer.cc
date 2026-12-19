@@ -1630,7 +1630,7 @@ use_sysmem_rendering(struct tu_cmd_buffer *cmd,
    }
 
    if (cmd->device->physical_device->info->props.disable_gmem) {
-      cmd->state.rp.force_render_mode_reason = "GMEM unavailable on this GPU";
+      cmd->state.rp.force_render_mode_reason = "disable_gmem device property";
       return true;
    }
 
