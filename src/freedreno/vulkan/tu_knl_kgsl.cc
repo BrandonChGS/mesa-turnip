@@ -436,30 +436,10 @@ kgsl_bo_needs_alias(struct tu_device *dev, enum tu_bo_alloc_flags flags)
           dev->physical_device->info->chip >= A8XX;
 }
 
-static void
-kgsl_free_id(int fd, uint32_t id)
-{
-   struct kgsl_gpumem_free_id req = {
-      .id = id,
-   };
-   safe_ioctl(fd, IOCTL_KGSL_GPUMEM_FREE_ID, &req);
-}
-
-static bool
-kgsl_range_crosses_4gb(uint64_t iova, uint64_t size)
-{
-   return (iova >> 32) != ((iova + size - 1) >> 32);
-}
-
 static VkResult
-kgsl_bo_create_alias(struct tu_device *dev, struct tu_bo *bo)
+kgsl_bo_create_alias(struct tu_device *dev, struct tu_bo *bo, uint64_t align)
 {
    int fd = dev->physical_device->local_fd;
-
-   /* The alias is aligned to its own size, up to 1 MB, rather than to the
-    * alignment the BO was allocated with.
-    */
-   uint64_t align = util_next_power_of_two64(MAX2(MIN2(bo->size, 1 << 20), 1));
 
    struct kgsl_gpuobj_alloc alloc = {
       .size = bo->size,
@@ -467,39 +447,14 @@ kgsl_bo_create_alias(struct tu_device *dev, struct tu_bo *bo)
                kgsl_align_flag(align),
    };
 
-   struct kgsl_gpumem_get_info info;
-
-   /* The BO was allocated with NO_32B_ROLLOVER, so its alias must not
-    * straddle a 4 GB boundary either. If the first alias does, retry once
-    * in the 32-bit range.
-    */
-   for (unsigned attempt = 0;; attempt++) {
-      if (safe_ioctl(fd, IOCTL_KGSL_GPUOBJ_ALLOC, &alloc)) {
-         return vk_errorf(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY,
-                          "GPUOBJ_ALLOC failed (%s)", strerror(errno));
-      }
-
-      info = (struct kgsl_gpumem_get_info) {
-         .id = alloc.id,
-      };
-
-      if (safe_ioctl(fd, IOCTL_KGSL_GPUMEM_GET_INFO, &info)) {
-         int err = errno;
-         kgsl_free_id(fd, alloc.id);
-         return vk_errorf(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY,
-                          "querying IB alias failed (%s)", strerror(err));
-      }
-
-      if (!kgsl_range_crosses_4gb(info.gpuaddr, bo->size))
-         break;
-
-      kgsl_free_id(fd, alloc.id);
-      if (attempt > 0) {
-         return vk_errorf(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY,
-                          "IB alias crosses a 4GB boundary");
-      }
-      alloc.flags |= KGSL_MEMFLAGS_FORCE_32BIT;
+   if (safe_ioctl(fd, IOCTL_KGSL_GPUOBJ_ALLOC, &alloc)) {
+      return vk_errorf(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY,
+                       "GPUOBJ_ALLOC failed (%s)", strerror(errno));
    }
+
+   struct kgsl_gpumem_get_info info = {
+      .id = alloc.id,
+   };
 
    struct kgsl_gpumem_bind_range range = {
       .length = bo->size,
@@ -514,11 +469,16 @@ kgsl_bo_create_alias(struct tu_device *dev, struct tu_bo *bo)
       .id = alloc.id,
    };
 
-   if (safe_ioctl(fd, IOCTL_KGSL_GPUMEM_BIND_RANGES, &bind)) {
+   if (safe_ioctl(fd, IOCTL_KGSL_GPUMEM_GET_INFO, &info) ||
+       safe_ioctl(fd, IOCTL_KGSL_GPUMEM_BIND_RANGES, &bind)) {
       VkResult result =
          vk_errorf(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY,
                    "binding IB alias failed (%s)", strerror(errno));
-      kgsl_free_id(fd, alloc.id);
+
+      struct kgsl_gpumem_free_id req = {
+         .id = alloc.id,
+      };
+      safe_ioctl(fd, IOCTL_KGSL_GPUMEM_FREE_ID, &req);
       return result;
    }
 
@@ -686,7 +646,7 @@ kgsl_bo_init(struct tu_device *dev,
    } else if (flags & TU_BO_ALLOC_REPLAYABLE) {
       result = kgsl_bo_user_map(dev, bo, client_iova);
    } else if (kgsl_bo_needs_alias(dev, flags)) {
-      result = kgsl_bo_create_alias(dev, bo);
+      result = kgsl_bo_create_alias(dev, bo, align);
       if (result != VK_SUCCESS)
          kgsl_bo_finish(dev, bo);
    }
