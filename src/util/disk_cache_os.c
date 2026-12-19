@@ -974,23 +974,24 @@ map_windows_cache_dir(void *mem_ctx, const char *path)
       drive = drive - 'A' + 'a';
 
    char *mapped = NULL;
-   const char *wineprefix = os_get_option_secure("WINEPREFIX");
+   /* A copy, because the caller's path may live in the same buffer that
+    * another option lookup reuses.
+    */
+   char *wineprefix = os_get_option_secure_dup("WINEPREFIX");
    if (wineprefix && *wineprefix) {
       mapped = ralloc_asprintf(mem_ctx, "%s/dosdevices/%c:/%s", wineprefix,
                                drive, path + 3);
    } else if (drive == 'c' &&
               strncasecmp(path + 3, steam_dir, strlen(steam_dir)) == 0) {
       char cwd[4096];
-      if (!getcwd(cwd, sizeof(cwd)))
-         return NULL;
-
-      const char *steamapps = strstr(cwd, "/steamapps/");
-      if (!steamapps)
-         return NULL;
-
-      mapped = ralloc_asprintf(mem_ctx, "%.*s/%s", (int)(steamapps - cwd),
-                               cwd, path + 3 + strlen(steam_dir));
+      const char *steamapps =
+         getcwd(cwd, sizeof(cwd)) ? strstr(cwd, "/steamapps/") : NULL;
+      if (steamapps) {
+         mapped = ralloc_asprintf(mem_ctx, "%.*s/%s", (int)(steamapps - cwd),
+                                  cwd, path + 3 + strlen(steam_dir));
+      }
    }
+   free(wineprefix);
 
    if (mapped) {
       for (char *c = mapped; *c; c++) {
