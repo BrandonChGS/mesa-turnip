@@ -327,31 +327,34 @@ sc_plane_fits(const struct sc_plane *pl)
 }
 
 /*
- * Fills out from the mapper metadata.  Returns a short reason string when
- * the buffer has to go to the fallback gralloc, NULL on success.
+ * Fills out from the mapper metadata.  Returns NULL on success, otherwise a
+ * short reason string.  *compressed is set as soon as the buffer is known to
+ * be compressed, so the caller can tell an unreadable buffer from a
+ * compressed one whose layout cannot be expressed.
  */
 static const char *
 sc_query_basic_info(struct sc_gralloc *gr, const native_handle_t *handle,
-                    struct u_gralloc_buffer_basic_info *out)
+                    struct u_gralloc_buffer_basic_info *out, bool *compressed)
 {
    uint32_t fourcc;
    uint64_t modifier;
-   bool compressed;
+
+   *compressed = false;
+
+   if (!sc_get_scalar(gr, handle, SC_MD_PIXEL_FORMAT_MODIFIER, &modifier,
+                      sizeof(modifier)))
+      return "modifier read failed";
+
+   if (!sc_is_compressed(gr, handle, compressed))
+      return "compression read failed";
+   if (modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED)
+      *compressed = true;
 
    if (!sc_get_scalar(gr, handle, SC_MD_PIXEL_FORMAT_FOURCC, &fourcc,
                       sizeof(fourcc)))
       return "fourcc read failed";
    if (fourcc == DRM_FORMAT_INVALID)
       return "no DRM fourcc";
-
-   if (!sc_get_scalar(gr, handle, SC_MD_PIXEL_FORMAT_MODIFIER, &modifier,
-                      sizeof(modifier)))
-      return "modifier read failed";
-
-   if (!sc_is_compressed(gr, handle, &compressed))
-      return "compression read failed";
-   if (modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED)
-      compressed = true;
 
    uint8_t buf[SC_METADATA_BUF_SIZE];
    struct sc_plane planes[SC_MAX_PLANES];
@@ -373,7 +376,7 @@ sc_query_basic_info(struct sc_gralloc *gr, const native_handle_t *handle,
    out->drm_fourcc = fourcc;
    out->modifier = modifier;
 
-   if (compressed) {
+   if (*compressed) {
 #ifdef HAS_FREEDRENO
       /*
        * Qualcomm UBWC color buffer described as two planes: first the UBWC
@@ -437,10 +440,21 @@ sc_get_buffer_basic_info(struct u_gralloc *gralloc,
       return -EINVAL;
 
    struct u_gralloc_buffer_basic_info info = {0};
-   const char *reason = sc_query_basic_info(gr, hnd->handle, &info);
+   bool compressed;
+   const char *reason =
+      sc_query_basic_info(gr, hnd->handle, &info, &compressed);
    if (!reason) {
       *out = info;
       return 0;
+   }
+
+   /* The fallback would describe a compressed buffer as a plain linear
+    * plane and the import would render garbage, so fail it instead.
+    */
+   if (compressed) {
+      mesa_logw_once("IMapper v5 stable-C: %s (compressed), import refused",
+                     reason);
+      return -ENOTSUP;
    }
 
    mesa_logw_once("IMapper v5 stable-C: %s, using the fallback gralloc",
