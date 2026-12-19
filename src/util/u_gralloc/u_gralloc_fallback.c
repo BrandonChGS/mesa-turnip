@@ -89,8 +89,7 @@ fallback_gralloc_get_yuv_info(struct u_gralloc *gralloc,
       if (out->num_planes == 3)
          out->fds[2] = fds[0];
    } else {
-      if (num_fds != out->num_planes)
-         return -EINVAL;
+      assert(num_fds == out->num_planes);
       out->fds[0] = fds[0];
       out->fds[1] = fds[1];
       out->fds[2] = fds[2];
