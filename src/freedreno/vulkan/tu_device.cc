@@ -218,7 +218,7 @@ is_kgsl(struct tu_instance *instance)
 
 /* Mesh and task shaders are only exposed on A8XX, and both paths are
  * opt-in. The compute path (tu_compute_mesh_shader) is not implemented, so
- * that option currently exposes no mesh shaders. The native path
+ * that option currently has no effect. The native path
  * (tu_native_mesh_shader or TU_DEBUG=mesh) keeps the mesh output in GMEM and
  * needs at least 18 MiB of it.
  */
@@ -228,9 +228,6 @@ tu_choose_mesh_shader_mode(struct tu_physical_device *device)
    struct tu_instance *instance = device->instance;
 
    if (instance->drirc.misc.disable_mesh_shader || device->info->chip < 8)
-      return TU_MESH_SHADER_NONE;
-
-   if (instance->drirc.misc.compute_mesh_shader)
       return TU_MESH_SHADER_NONE;
 
    /* Every backend asks the kernel whether the AQE is enabled. */
