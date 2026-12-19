@@ -754,9 +754,9 @@ ir3_nir_min_lod_workaround(nir_shader *shader)
 }
 
 /* Sampling a cube map with a direction that has no defined face projection
- * can hang the GPU. Such directions give undefined results, so replace any
- * direction with an infinite or NaN component, and the zero vector (of
- * either sign), with +Z.
+ * (a NaN component, the zero vector, or more than one infinite component)
+ * can hang the GPU. Such directions give undefined results, so replace NaN
+ * with zero, clamp to finite values and turn the zero vector into +Z.
  */
 static bool
 ir3_nir_lower_cube_coord_cb(struct nir_builder *b, nir_tex_instr *tex,
@@ -769,49 +769,29 @@ ir3_nir_lower_cube_coord_cb(struct nir_builder *b, nir_tex_instr *tex,
    if (src_idx < 0)
       return false;
 
-   nir_def *coord = tex->src[src_idx].src.ssa;
-   unsigned bit_size = coord->bit_size;
-
-   uint64_t exp_mask, abs_mask;
-   switch (bit_size) {
-   case 16:
-      exp_mask = 0x7c00;
-      abs_mask = 0x7fff;
-      break;
-   case 32:
-      exp_mask = 0x7f800000;
-      abs_mask = 0x7fffffff;
-      break;
-   case 64:
-      exp_mask = 0x7ff0000000000000ull;
-      abs_mask = 0x7fffffffffffffffull;
-      break;
-   default:
-      return false;
-   }
-
    b->cursor = nir_before_instr(&tex->instr);
 
+   nir_def *coord = tex->src[src_idx].src.ssa;
+   unsigned bit_size = coord->bit_size;
    nir_def *dir = nir_trim_vector(b, coord, 3);
+   nir_def *max = nir_imm_floatN_t(b, bit_size == 16 ? 65504.0 : FLT_MAX,
+                                   bit_size);
 
-   nir_def *non_finite =
-      nir_bany(b, nir_ieq_imm(b, nir_iand_imm(b, dir, exp_mask), exp_mask));
+   dir = nir_bcsel(b, nir_fisnan(b, dir), nir_imm_zero(b, 3, bit_size), dir);
+   dir = nir_fclamp(b, dir, nir_fneg(b, max), max);
 
-   nir_def *abs_bits = nir_iand_imm(b, dir, abs_mask);
-   nir_def *zero =
-      nir_ieq_imm(b, nir_ior(b, nir_ior(b, nir_channel(b, abs_bits, 0),
-                                        nir_channel(b, abs_bits, 1)),
-                             nir_channel(b, abs_bits, 2)), 0);
-
-   nir_def *pos_z = nir_vec3(b, nir_imm_floatN_t(b, 0.0, bit_size),
-                             nir_imm_floatN_t(b, 0.0, bit_size),
-                             nir_imm_floatN_t(b, 1.0, bit_size));
-   dir = nir_bcsel(b, nir_ior(b, non_finite, zero), pos_z, dir);
+   nir_def *abs = nir_fabs(b, dir);
+   nir_def *major = nir_fmax(b, nir_fmax(b, nir_channel(b, abs, 0),
+                                         nir_channel(b, abs, 1)),
+                             nir_channel(b, abs, 2));
+   nir_def *z = nir_bcsel(b, nir_feq_imm(b, major, 0.0),
+                          nir_imm_floatN_t(b, 1.0, bit_size),
+                          nir_channel(b, dir, 2));
 
    nir_def *comps[4] = {
       nir_channel(b, dir, 0),
       nir_channel(b, dir, 1),
-      nir_channel(b, dir, 2),
+      z,
    };
    if (coord->num_components > 3)
       comps[3] = nir_channel(b, coord, 3);
