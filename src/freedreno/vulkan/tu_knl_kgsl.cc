@@ -3509,11 +3509,26 @@ kgsl_device_check_status(struct tu_device *device)
          * KGSL_CTX_STAT_* for the worst reset that happened since the last time it
          * was queried on that queue.
          */
-         uint32_t value = device->queues[i][q].msm_queue_id;
+         struct tu_queue *queue = &device->queues[i][q];
+         uint32_t context_id = p_atomic_read(&queue->msm_queue_id);
+         uint32_t value = context_id;
          VkResult status = get_kgsl_prop(device->fd, KGSL_PROP_GPU_RESET_STAT,
                                        &value, sizeof(value));
          if (status != VK_SUCCESS)
             return vk_device_set_lost(&device->vk, "Failed to get GPU reset status");
+
+         /* KGSL marks a context guilty when it invalidates it after a fault.
+          * If the queue will move to a new context on its next submit, the
+          * device is not lost. This runs outside submit_mutex, so it may
+          * race with a submit that makes the context unrecoverable; that
+          * submit then loses the device itself.
+          */
+         if (value == KGSL_CTX_STAT_GUILTY_CONTEXT_RESET_EXT &&
+             kgsl_queue_can_replace_context(queue)) {
+            mesa_logw("kgsl: draw context %u faulted and will be replaced",
+                      context_id);
+            continue;
+         }
 
          if (value != KGSL_CTX_STAT_NO_ERROR &&
             value != KGSL_CTX_STAT_INNOCENT_CONTEXT_RESET_EXT) {
