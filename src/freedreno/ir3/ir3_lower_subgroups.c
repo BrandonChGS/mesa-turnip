@@ -1047,31 +1047,6 @@ build_half_shuffle(nir_builder *b, nir_def *val, nir_def *index)
    return nir_shuffle(b, val, id);
 }
 
-/* A shuffle whose index is the same in every lane of the wave reads one lane
- * of each half. Its index within the wave still differs between the halves,
- * so the shuffle lowering would run its per-lane waterfall. Detect it at run
- * time and read the two lanes directly.
- */
-static nir_def *
-build_half_uniform_shuffle(nir_builder *b, nir_def *val, nir_def *index)
-{
-   if (val->bit_size > 32)
-      return build_half_shuffle(b, val, index);
-
-   nir_def *first = nir_read_first_invocation(b, index);
-   nir_def *uniform = nir_vote_all(b, 1, nir_ieq(b, index, first));
-
-   nir_push_if(b, uniform);
-   nir_def *lane = nir_iand_imm(b, first, HALF_SUBGROUP_SIZE - 1);
-   nir_def *lanes[2] = { lane, nir_iadd_imm(b, lane, HALF_SUBGROUP_SIZE) };
-   nir_def *direct = build_half_read(b, val, lanes);
-   nir_push_else(b, NULL);
-   nir_def *shuffled = build_half_shuffle(b, val, index);
-   nir_pop_if(b, NULL);
-
-   return nir_if_phi(b, direct, shuffled);
-}
-
 static nir_def *
 build_half_relative_shuffle(nir_builder *b, nir_intrinsic_instr *intr)
 {
@@ -1219,7 +1194,7 @@ lower_half_subgroup_intrinsic(nir_builder *b, nir_intrinsic_instr *intr,
       res = build_half_scan(b, intr);
       break;
    case nir_intrinsic_shuffle:
-      res = build_half_uniform_shuffle(b, intr->src[0].ssa, intr->src[1].ssa);
+      res = build_half_shuffle(b, intr->src[0].ssa, intr->src[1].ssa);
       break;
    case nir_intrinsic_shuffle_up:
    case nir_intrinsic_shuffle_down:
@@ -1254,7 +1229,7 @@ ir3_nir_lower_half_subgroups(nir_shader *nir)
                       nir_static_workgroup_size(nir) <= HALF_SUBGROUP_SIZE;
 
    bool progress = nir_shader_intrinsics_pass(nir, lower_half_subgroup_intrinsic,
-                                              nir_metadata_none,
+                                              nir_metadata_control_flow,
                                               &single_half);
 
    /* Subgroup intrinsics now refer to the whole wave. */
