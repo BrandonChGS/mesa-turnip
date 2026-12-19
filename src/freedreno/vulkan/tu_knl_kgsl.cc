@@ -1226,16 +1226,33 @@ timestamp_to_fd(struct tu_device *device, uint32_t context_id, uint32_t timestam
    return fd;
 }
 
+static bool
+kgsl_queue_can_replace_context(const struct tu_queue *queue)
+{
+   return queue->kgsl.fault_recovery && !queue->kgsl.context_unrecoverable &&
+          queue->kgsl.old_context_count < TU_KGSL_MAX_OLD_CONTEXTS;
+}
+
 /* After a GPU fault KGSL may invalidate the faulting draw context. It then
  * writes the context's last queued timestamp as retired and flushes the
  * context's events, so every timestamp of an invalidated context counts as
  * signaled, while waits on it fail with EDEADLK (or ENOENT once it is
  * detached) and fence creation on it fails.
+ *
+ * Treat that as signaled only if the queue already moved past the context
+ * or will on its next submit. Otherwise the device is lost, as the work
+ * dropped with the context (such as sparse binds) must not look complete.
  */
 static bool
-kgsl_wait_error_is_invalidated_context(bool fault_recovery, int error)
+kgsl_wait_error_is_recoverable_fault(const struct tu_queue *queue,
+                                     uint32_t context_id, int error)
 {
-   return fault_recovery && (error == EDEADLK || error == ENOENT);
+   if (error != EDEADLK && error != ENOENT)
+      return false;
+
+   return queue->kgsl.fault_recovery &&
+          (context_id != p_atomic_read(&queue->msm_queue_id) ||
+           kgsl_queue_can_replace_context(queue));
 }
 
 /* Creates a sync_file for a timestamp of the given context. If that fails
@@ -1262,7 +1279,7 @@ kgsl_timestamp_to_fd(struct tu_queue *queue, uint32_t context_id,
    };
    int ret = safe_ioctl(queue->device->fd, IOCTL_KGSL_DEVICE_WAITTIMESTAMP_CTXTID, &wait);
    *signaled = ret == 0 || errno == EPROTO ||
-               kgsl_wait_error_is_invalidated_context(true, errno);
+               kgsl_wait_error_is_recoverable_fault(queue, context_id, errno);
 
    errno = error;
    return -1;
@@ -1360,8 +1377,8 @@ kgsl_poll_timestamp(struct tu_device *device, unsigned int context_id, unsigned 
  * which could lead to waiting substantially longer than requested
  */
 static VkResult
-wait_timestamp_safe(struct tu_device *device, unsigned int context_id, unsigned int timestamp, uint64_t abs_timeout_ns,
-                    bool fault_recovery)
+wait_timestamp_safe(struct tu_device *device, const struct tu_queue *queue,
+                    unsigned int context_id, unsigned int timestamp, uint64_t abs_timeout_ns)
 {
    struct kgsl_device_waittimestamp_ctxtid wait = {
       .context_id = context_id,
@@ -1370,6 +1387,11 @@ wait_timestamp_safe(struct tu_device *device, unsigned int context_id, unsigned 
 
    while (true) {
       int timeout_ms = get_relative_ms(abs_timeout_ns);
+      /* A poll only reads the retired timestamp and cannot see a fault: for
+       * an invalidated context it reports the timestamp signaled once the
+       * kernel has written the context's last timestamp as retired, and
+       * unsignaled before that.
+       */
       if (timeout_ms == 0)
          return kgsl_poll_timestamp(device, context_id, timestamp);
 
@@ -1385,10 +1407,10 @@ wait_timestamp_safe(struct tu_device *device, unsigned int context_id, unsigned 
       /* EPROTO is only returned instead of success, to report that the
        * context faulted since the last check. Wait again to re-check.
        */
-      if (error == EPROTO && fault_recovery)
+      if (error == EPROTO && queue->kgsl.fault_recovery)
          continue;
 
-      if (kgsl_wait_error_is_invalidated_context(fault_recovery, error))
+      if (kgsl_wait_error_is_recoverable_fault(queue, context_id, error))
          return VK_SUCCESS;
 
       return kgsl_timestamp_error(device, context_id, timestamp, "wait", error);
@@ -1401,8 +1423,7 @@ kgsl_queue_wait_fence(struct tu_queue *queue, uint32_t fence,
 {
    uint64_t abs_timeout_ns = os_time_get_absolute_timeout(timeout_ns);
 
-   return wait_timestamp_safe(queue->device, queue->msm_queue_id, fence, abs_timeout_ns,
-                              queue->kgsl.fault_recovery);
+   return wait_timestamp_safe(queue->device, queue, queue->msm_queue_id, fence, abs_timeout_ns);
 }
 
 static VkResult
@@ -1452,8 +1473,7 @@ kgsl_syncobj_wait(struct tu_device *device,
       return VK_TIMEOUT;
 
    case KGSL_SYNCOBJ_STATE_TS: {
-      return wait_timestamp_safe(device, s->context_id, s->timestamp, abs_timeout_ns,
-                                 s->queue->kgsl.fault_recovery);
+      return wait_timestamp_safe(device, s->queue, s->context_id, s->timestamp, abs_timeout_ns);
    }
 
    case KGSL_SYNCOBJ_STATE_FD: {
@@ -1572,8 +1592,8 @@ kgsl_syncobj_wait_any(struct tu_device* device, struct kgsl_syncobj **syncobjs, 
    }
 
    if (!use_poll) {
-      result = wait_timestamp_safe(device, first_ts->context_id, lowest_timestamp, MIN2(abs_timeout_ns, INT64_MAX),
-                                   first_ts->queue->kgsl.fault_recovery);
+      result = wait_timestamp_safe(device, first_ts->queue, first_ts->context_id, lowest_timestamp,
+                                   MIN2(abs_timeout_ns, INT64_MAX));
    } else {
       int ret, i;
 
@@ -2564,13 +2584,6 @@ kgsl_submit_eproto_timestamp(struct tu_queue *queue, uint32_t *timestamp)
    mesa_logw("kgsl: draw context %u reported a GPU fault", queue->msm_queue_id);
    *timestamp = read.timestamp;
    return 0;
-}
-
-static bool
-kgsl_queue_can_replace_context(const struct tu_queue *queue)
-{
-   return queue->kgsl.fault_recovery && !queue->kgsl.context_unrecoverable &&
-          queue->kgsl.old_context_count < TU_KGSL_MAX_OLD_CONTEXTS;
 }
 
 /* Moves the queue to a new draw context after KGSL invalidated the current
