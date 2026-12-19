@@ -260,8 +260,8 @@ tu_legacy_minprecision_compat(const struct tu_physical_device *device)
 }
 
 /* Cooperative matrices are opt-in until validated on hardware. The lowering
- * assumes one 64-wide wave per subgroup, which tu_advertise_wave32_compat
- * breaks by running each half of a wave as one subgroup.
+ * assumes one 64-wide wave per subgroup, so it stays off when
+ * tu_advertise_wave32_compat reports a subgroup size of 32.
  */
 static bool
 tu_has_cooperative_matrix(const struct tu_physical_device *device)
