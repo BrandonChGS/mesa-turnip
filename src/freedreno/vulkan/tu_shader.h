@@ -14,7 +14,6 @@
 
 #include "tu_cs.h"
 #include "tu_descriptor_set.h"
-#include "tu_mesh.h"
 #include "tu_suballoc.h"
 
 struct tu_inline_ubo
@@ -25,9 +24,6 @@ struct tu_inline_ubo
 
    /* If true, push the base address instead */
    bool push_address;
-
-   /* Push the mesh shading ring address instead of descriptor data */
-   bool mesh_ring;
 
    /* Push it to this location in the const file, in vec4s */
    unsigned const_offset_vec4;
@@ -53,7 +49,7 @@ struct tu_const_state
    struct tu_push_constant_range push_consts;
    uint32_t dynamic_offset_loc;
    unsigned num_inline_ubos;
-   struct tu_inline_ubo ubos[MAX_INLINE_UBOS + 1];
+   struct tu_inline_ubo ubos[MAX_INLINE_UBOS];
    uint32_t num_bindless_base_addresses;
    uint32_t bindless_base_const_offset_vec4;
 
@@ -189,16 +185,11 @@ struct tu_shader
       } fs;
    };
 
-   /* Mesh and task shaders compiled to compute. */
-   struct tu_mesh_state cmesh;
-
    /* Output layout of a native mesh shader. */
    struct tu_mesh_layout aqe_layout;
 };
 
-/* Whether a mesh shader runs on the hardware mesh pipeline. Mesh and task
- * shaders compiled for the compute path are compute variants instead.
- */
+/* Whether a mesh shader runs on the hardware mesh pipeline. */
 static inline bool
 tu_shader_is_native_mesh(const struct tu_shader *shader)
 {
@@ -239,7 +230,6 @@ struct tu_shader_key {
  */
 struct tu_shader_info {
    bool per_layer_viewport;
-   struct tu_mesh_state mesh;
    struct tu_mesh_layout aqe_layout;
 };
 
@@ -385,9 +375,6 @@ tu_init_empty_shaders(struct tu_device *device);
 
 void
 tu_destroy_empty_shaders(struct tu_device *device);
-
-VkResult
-tu_init_mesh_shading(struct tu_device *device);
 
 void
 tu_shader_destroy(struct tu_device *dev,

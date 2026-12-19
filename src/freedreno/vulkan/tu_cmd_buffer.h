@@ -622,11 +622,6 @@ struct tu_cmd_state
 
    bool tessfactor_addr_set;
 
-   /* Mesh draws run their own compute shaders, so the bound compute pipeline
-    * state has to be emitted again before the next dispatch.
-    */
-   bool compute_program_stale;
-
    bool predication_active;
    bool msaa_disable;
    tu_lrz_blend_status lrz_blend_status;

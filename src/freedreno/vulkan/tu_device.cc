@@ -217,10 +217,10 @@ is_kgsl(struct tu_instance *instance)
 }
 
 /* Mesh and task shaders are only exposed on A8XX, and both paths are
- * opt-in. The compute path (tu_compute_mesh_shader) needs 32 KiB of shared
- * memory for the emulated stages. The native path (tu_native_mesh_shader or
- * TU_DEBUG=mesh) keeps the mesh output in GMEM and needs at least 18 MiB of
- * it.
+ * opt-in. The compute path (tu_compute_mesh_shader) is not implemented, so
+ * that option currently exposes no mesh shaders. The native path
+ * (tu_native_mesh_shader or TU_DEBUG=mesh) keeps the mesh output in GMEM and
+ * needs at least 18 MiB of it.
  */
 static enum tu_mesh_shader_mode
 tu_choose_mesh_shader_mode(struct tu_physical_device *device)
@@ -230,10 +230,8 @@ tu_choose_mesh_shader_mode(struct tu_physical_device *device)
    if (instance->drirc.misc.disable_mesh_shader || device->info->chip < 8)
       return TU_MESH_SHADER_NONE;
 
-   if (instance->drirc.misc.compute_mesh_shader) {
-      return device->info->cs_shared_mem_size >= 32 * 1024 ?
-         TU_MESH_SHADER_COMPUTE : TU_MESH_SHADER_NONE;
-   }
+   if (instance->drirc.misc.compute_mesh_shader)
+      return TU_MESH_SHADER_NONE;
 
    /* Every backend asks the kernel whether the AQE is enabled. */
    if ((instance->drirc.misc.native_mesh_shader || TU_DEBUG_START(MESH)) &&
@@ -1168,10 +1166,6 @@ tu_get_physical_device_properties_1_1(struct tu_physical_device *pdevice,
                                     VK_SUBGROUP_FEATURE_ROTATE_CLUSTERED_BIT_KHR |
                                     VK_SUBGROUP_FEATURE_CLUSTERED_BIT |
                                     VK_SUBGROUP_FEATURE_ARITHMETIC_BIT;
-   if (pdevice->mesh_shader_mode == TU_MESH_SHADER_COMPUTE) {
-      p->subgroupSupportedStages |=
-         VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT;
-   }
    if (pdevice->info->props.has_getfiberid) {
       p->subgroupSupportedStages |= VK_SHADER_STAGE_ALL_GRAPHICS;
       p->subgroupSupportedOperations |= VK_SUBGROUP_FEATURE_QUAD_BIT;
@@ -3775,11 +3769,6 @@ tu_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
    tu_destroy_clear_blit_shaders(device);
 
    tu_destroy_empty_shaders(device);
-
-   if (device->mesh_setup)
-      vk_pipeline_cache_object_unref(&device->vk, &device->mesh_setup->base);
-   if (device->mesh_ring)
-      tu_bo_finish(device, device->mesh_ring);
 
    tu_destroy_dynamic_rendering(device);
 

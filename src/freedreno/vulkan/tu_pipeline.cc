@@ -58,20 +58,6 @@ emit_load_state(struct tu_cs *cs, unsigned opcode, enum a6xx_state_type st,
  */
 #define TU_MAX_PRELOAD_COMBINED_SAMPLERS_PER_STAGE 16
 
-/* Task and mesh shaders run as compute dispatches during the draw, so their
- * descriptors are not prefetched with the graphics stages.
- */
-static VkShaderStageFlags
-load_state_stages(const struct tu_pipeline *pipeline,
-                  const struct tu_descriptor_set_binding_layout *binding)
-{
-   VkShaderStageFlags stages = pipeline->active_stages & binding->shader_stages;
-   const struct tu_shader *mesh = pipeline->shaders[MESA_SHADER_MESH];
-   if (mesh && !tu_shader_is_native_mesh(mesh))
-      stages &= ~(VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT);
-   return stages;
-}
-
 static unsigned
 tu6_load_state_size(struct tu_pipeline *pipeline,
                     struct tu_pipeline_layout *layout)
@@ -87,7 +73,7 @@ tu6_load_state_size(struct tu_pipeline *pipeline,
          struct tu_descriptor_set_binding_layout *binding = &set_layout->binding[j];
          unsigned count = 0;
          /* See comment in tu6_emit_load_state(). */
-         VkShaderStageFlags stages = load_state_stages(pipeline, binding);
+         VkShaderStageFlags stages = pipeline->active_stages & binding->shader_stages;
          unsigned stage_count = util_bitcount(stages);
 
          if (!binding->array_size)
@@ -178,7 +164,7 @@ tu6_emit_load_state(struct tu_device *device,
           * stages aren't present in a used pipeline.  We don't want to emit
           * loads for unused descriptors.
           */
-         VkShaderStageFlags stages = load_state_stages(pipeline, binding);
+         VkShaderStageFlags stages = pipeline->active_stages & binding->shader_stages;
          unsigned count = binding->array_size;
 
          /* If this is a variable-count descriptor, then the array_size is an
@@ -434,7 +420,7 @@ tu6_emit_xs_config(struct tu_crb &crb, struct tu_shader_stages stages)
 }
 TU_GENX(tu6_emit_xs_config);
 
-void
+static void
 tu6_emit_dynamic_offset(struct tu_cs *cs,
                         const struct ir3_shader_variant *xs,
                         const struct tu_shader *shader,
@@ -2604,16 +2590,6 @@ tu_pipeline_builder_compile_shaders(struct tu_pipeline_builder *builder,
 
    int64_t pipeline_start = os_time_get_nano();
 
-   const bool compute_mesh =
-      (builder->active_stages & VK_SHADER_STAGE_MESH_BIT_EXT) &&
-      builder->device->physical_device->mesh_shader_mode == TU_MESH_SHADER_COMPUTE;
-
-   if (compute_mesh) {
-      result = tu_init_mesh_shading(builder->device);
-      if (result != VK_SUCCESS)
-         return result;
-   }
-
    const VkPipelineCreationFeedbackCreateInfo *creation_feedback =
       vk_find_struct_const(builder->create_info->pNext, PIPELINE_CREATION_FEEDBACK_CREATE_INFO);
 
@@ -2898,12 +2874,9 @@ tu_pipeline_builder_compile_shaders(struct tu_pipeline_builder *builder,
       unsigned char shader_blake3[BLAKE3_KEY_LEN + 1];
       memcpy(shader_blake3, pipeline_blake3, sizeof(pipeline_blake3));
 
-      bool has_mesh = compute_mesh &&
-         (stage_infos[MESA_SHADER_MESH] || nir[MESA_SHADER_MESH]);
       for (mesa_shader_stage stage = MESA_SHADER_VERTEX; stage < ARRAY_SIZE(nir);
            stage = static_cast<mesa_shader_stage>(stage + 1)) {
-         if (stage_infos[stage] || nir[stage] ||
-             (stage == MESA_SHADER_VERTEX && has_mesh)) {
+         if (stage_infos[stage] || nir[stage]) {
             bool shader_application_cache_hit;
             shader_blake3[BLAKE3_KEY_LEN] = static_cast<unsigned char>(stage);
             shaders[stage] =
@@ -3255,17 +3228,6 @@ tu_emit_program_state(struct tu_cs *sub_cs,
 {
    struct tu_device *dev = sub_cs->device;
    struct tu_cs prog_cs;
-
-   /* Mesh and task shaders compiled to compute are dispatched on their own
-    * and are not part of the graphics program.
-    */
-   struct tu_shader *gfx_shaders[MESA_SHADER_MESH_STAGES];
-   memcpy(gfx_shaders, shaders, sizeof(gfx_shaders));
-   if (!tu_shader_is_native_mesh(gfx_shaders[MESA_SHADER_MESH])) {
-      gfx_shaders[MESA_SHADER_TASK] = NULL;
-      gfx_shaders[MESA_SHADER_MESH] = NULL;
-   }
-   shaders = gfx_shaders;
 
    const struct ir3_shader_variant *variants[MESA_SHADER_MESH_STAGES];
    struct tu_draw_state draw_states[MESA_SHADER_MESH_STAGES];

@@ -321,12 +321,6 @@ template <chip CHIP>
 void
 tu6_emit_shared_consts_enable(struct tu_crb &crb, bool shared_consts_enable);
 
-void
-tu6_emit_dynamic_offset(struct tu_cs *cs,
-                        const struct ir3_shader_variant *xs,
-                        const struct tu_shader *shader,
-                        const struct tu_program_state *program);
-
 /* VPC linking of the passthrough vertex stage of a native mesh pipeline:
  * every output keeps the location of its register, and the slots in
  * direct_slots are passed to VPC without a link entry.
