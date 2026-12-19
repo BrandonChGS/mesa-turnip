@@ -1123,7 +1123,13 @@ struct kgsl_syncobj
    struct vk_object_base base;
    enum kgsl_syncobj_state state;
 
+   /* For KGSL_SYNCOBJ_STATE_TS: the queue that submitted the work and the
+    * draw context the timestamp belongs to. A queue's draw context can
+    * change over its lifetime, so the context is recorded at signal time
+    * and timestamps are only ever compared within the same context.
+    */
    struct tu_queue *queue;
+   uint32_t context_id;
    uint32_t timestamp;
 
    int fd;
@@ -1184,18 +1190,18 @@ kgsl_syncobj_dup(struct tu_device *device, const struct kgsl_syncobj *s, struct 
 }
 
 static int
-timestamp_to_fd(struct tu_queue *queue, uint32_t timestamp)
+timestamp_to_fd(struct tu_device *device, uint32_t context_id, uint32_t timestamp)
 {
    int fd;
    struct kgsl_timestamp_event event = {
       .type = KGSL_TIMESTAMP_EVENT_FENCE,
       .timestamp = timestamp,
-      .context_id = queue->msm_queue_id,
+      .context_id = context_id,
       .priv = &fd,
       .len = sizeof(fd),
    };
 
-   int ret = safe_ioctl(queue->device->fd, IOCTL_KGSL_TIMESTAMP_EVENT, &event);
+   int ret = safe_ioctl(device->fd, IOCTL_KGSL_TIMESTAMP_EVENT, &event);
    if (ret)
       return -1;
 
@@ -1206,7 +1212,15 @@ static int
 kgsl_syncobj_ts_to_fd(const struct kgsl_syncobj *syncobj)
 {
    assert(syncobj->state == KGSL_SYNCOBJ_STATE_TS);
-   return timestamp_to_fd(syncobj->queue, syncobj->timestamp);
+   return timestamp_to_fd(syncobj->queue->device, syncobj->context_id,
+                          syncobj->timestamp);
+}
+
+static bool
+kgsl_syncobj_same_context(const struct kgsl_syncobj *a,
+                          const struct kgsl_syncobj *b)
+{
+   return a->context_id == b->context_id;
 }
 
 /* return true if timestamp a is greater (more recent) then b
@@ -1365,7 +1379,7 @@ kgsl_syncobj_wait(struct tu_device *device,
       return VK_TIMEOUT;
 
    case KGSL_SYNCOBJ_STATE_TS: {
-      return wait_timestamp_safe(device, s->queue->msm_queue_id, s->timestamp, abs_timeout_ns);
+      return wait_timestamp_safe(device, s->context_id, s->timestamp, abs_timeout_ns);
    }
 
    case KGSL_SYNCOBJ_STATE_FD: {
@@ -1400,7 +1414,8 @@ kgsl_syncobj_wait_any(struct tu_device* device, struct kgsl_syncobj **syncobjs, 
       return kgsl_syncobj_wait(device, syncobjs[0], abs_timeout_ns);
 
    uint32_t num_fds = 0;
-   struct tu_queue *queue = NULL;
+   /* First timestamp syncobj, representing its draw context. */
+   const struct kgsl_syncobj *first_ts = NULL;
    struct kgsl_syncobj *sync = NULL;
 
    /* Simple case, we already have a signal one */
@@ -1410,20 +1425,21 @@ kgsl_syncobj_wait_any(struct tu_device* device, struct kgsl_syncobj **syncobjs, 
    kgsl_syncobj_foreach_state(syncobjs, KGSL_SYNCOBJ_STATE_FD)
       num_fds++;
 
-   /* If we have TS from different queues we cannot compare them and would
+   /* If we have TS from different contexts we cannot compare them and would
     * have to convert them into FDs
     */
    bool convert_ts_to_fd = false;
    kgsl_syncobj_foreach_state(syncobjs, KGSL_SYNCOBJ_STATE_TS) {
-      if (queue != NULL && sync->queue != queue) {
+      if (first_ts != NULL && !kgsl_syncobj_same_context(sync, first_ts)) {
          convert_ts_to_fd = true;
          break;
       }
-      queue = sync->queue;
+      if (first_ts == NULL)
+         first_ts = sync;
    }
 
    /* If we have no FD nor TS syncobjs then we can return immediately */
-   if (num_fds == 0 && queue == NULL)
+   if (num_fds == 0 && first_ts == NULL)
       return VK_TIMEOUT;
 
    VkResult result = VK_TIMEOUT;
@@ -1440,7 +1456,7 @@ kgsl_syncobj_wait_any(struct tu_device* device, struct kgsl_syncobj **syncobjs, 
    if (convert_ts_to_fd) {
       kgsl_syncobj_foreach_state(syncobjs, KGSL_SYNCOBJ_STATE_TS) {
          struct pollfd *poll_fd = static_cast<struct pollfd *>(u_vector_add(&poll_fds));
-         poll_fd->fd = timestamp_to_fd(sync->queue, sync->timestamp);
+         poll_fd->fd = kgsl_syncobj_ts_to_fd(sync);
          if (poll_fd->fd < 0) {
             result = kgsl_sync_error(device, "timestamp fence creation", errno);
             goto finish;
@@ -1450,17 +1466,15 @@ kgsl_syncobj_wait_any(struct tu_device* device, struct kgsl_syncobj **syncobjs, 
       }
    } else {
       /* TSs could be merged by finding the one with the lowest timestamp */
-      bool first_ts = true;
-      kgsl_syncobj_foreach_state(syncobjs, KGSL_SYNCOBJ_STATE_TS) {
-         if (first_ts || timestamp_cmp(lowest_timestamp, sync->timestamp)) {
-            first_ts = false;
-            lowest_timestamp = sync->timestamp;
-         }
+      if (first_ts) {
+         lowest_timestamp = first_ts->timestamp;
+         kgsl_syncobj_foreach_state(syncobjs, KGSL_SYNCOBJ_STATE_TS)
+            lowest_timestamp = min_ts(lowest_timestamp, sync->timestamp);
       }
 
-      if (num_fds && queue) {
+      if (num_fds && first_ts) {
          struct pollfd *poll_fd = static_cast<struct pollfd *>(u_vector_add(&poll_fds));
-         poll_fd->fd = timestamp_to_fd(queue, lowest_timestamp);
+         poll_fd->fd = timestamp_to_fd(device, first_ts->context_id, lowest_timestamp);
          if (poll_fd->fd < 0) {
             result = kgsl_sync_error(device, "timestamp fence creation", errno);
             goto finish;
@@ -1479,7 +1493,7 @@ kgsl_syncobj_wait_any(struct tu_device* device, struct kgsl_syncobj **syncobjs, 
    }
 
    if (!use_poll) {
-      result = wait_timestamp_safe(device, queue->msm_queue_id, lowest_timestamp, MIN2(abs_timeout_ns, INT64_MAX));
+      result = wait_timestamp_safe(device, first_ts->context_id, lowest_timestamp, MIN2(abs_timeout_ns, INT64_MAX));
    } else {
       int ret, i;
 
@@ -1599,14 +1613,15 @@ kgsl_syncobj_merge(struct tu_device *device,
          continue;
       }
 
-      if (ret.state == KGSL_SYNCOBJ_STATE_TS && sync->state == KGSL_SYNCOBJ_STATE_TS && ret.queue == sync->queue) {
-         /* On the same queue we can pick the highest TS, since we wait for all. */
+      if (ret.state == KGSL_SYNCOBJ_STATE_TS && sync->state == KGSL_SYNCOBJ_STATE_TS &&
+          kgsl_syncobj_same_context(&ret, sync)) {
+         /* On the same context we can pick the highest TS, since we wait for all. */
          ret.timestamp = max_ts(ret.timestamp, sync->timestamp);
          continue;
       }
 
       if (ret.state == KGSL_SYNCOBJ_STATE_TS) {
-         /* Queues don't match or sync is an FD - convert aggregate `ret` to FD. */
+         /* Contexts don't match or sync is an FD - convert aggregate `ret` to FD. */
          int fd = kgsl_syncobj_ts_to_fd(&ret);
          if (fd < 0) {
             result = kgsl_sync_error(device, "timestamp fence creation", errno);
@@ -2468,7 +2483,8 @@ kgsl_queue_submit_syncobj(struct tu_queue *queue, void *_submit,
          last_submit_sync = (struct kgsl_syncobj) {
             .state = KGSL_SYNCOBJ_STATE_TS,
             .queue = queue,
-            .timestamp = queue->fence,
+            .context_id = queue->msm_queue_id,
+            .timestamp = (uint32_t) queue->fence,
          };
       else
          last_submit_sync = (struct kgsl_syncobj) {
@@ -2554,7 +2570,7 @@ kgsl_queue_submit_syncobj(struct tu_queue *queue, void *_submit,
       break;
 
    case KGSL_SYNCOBJ_STATE_TS:
-      ts.context_id = wait_sync.queue->msm_queue_id;
+      ts.context_id = wait_sync.context_id;
       ts.timestamp = wait_sync.timestamp;
 
       has_sync = true;
@@ -2683,6 +2699,7 @@ kgsl_queue_submit_syncobj(struct tu_queue *queue, void *_submit,
       kgsl_syncobj_reset(signal_sync);
       signal_sync->state = KGSL_SYNCOBJ_STATE_TS;
       signal_sync->queue = queue;
+      signal_sync->context_id = queue->msm_queue_id;
       signal_sync->timestamp = timestamp;
    }
 
