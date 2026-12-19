@@ -239,6 +239,8 @@ struct tu_shader_key {
  */
 struct tu_shader_info {
    bool per_layer_viewport;
+   /* The shader used cooperative matrices before tu_lower_nir(). */
+   bool has_cooperative_matrix;
    struct tu_mesh_state mesh;
    struct tu_mesh_layout aqe_layout;
 };

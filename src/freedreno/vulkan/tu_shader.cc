@@ -3643,7 +3643,7 @@ tu_lower_nir(struct tu_device *dev,
              const struct ir3_shader_key *ir3_key,
              struct tu_shader_info *info)
 {
-   NIR_PASS(_, nir, tu_nir_lower_cooperative_matrix);
+   NIR_PASS(info->has_cooperative_matrix, nir, tu_nir_lower_cooperative_matrix);
 
    const nir_opt_access_options access_options = {
       .is_vulkan = true,
@@ -3913,8 +3913,15 @@ tu_shader_create(struct tu_device *dev,
       NIR_PASS(_, nir, tu_nir_lower_ssbo_address_size, &lower_ssbo_state);
    }
 
+   /* The cooperative matrix lowering needs the whole 64-wide wave as one
+    * subgroup, so such shaders never run with half-wave subgroups.
+    */
+   enum ir3_wavesize_option api_wavesize = key->api_wavesize;
+   if (api_wavesize == IR3_HALF_ONLY && info->has_cooperative_matrix)
+      api_wavesize = IR3_SINGLE_ONLY;
+
    const struct ir3_shader_options options = {
-      .api_wavesize = key->api_wavesize,
+      .api_wavesize = api_wavesize,
       .real_wavesize = key->real_wavesize,
       .push_consts_type = shader->const_state.push_consts.type,
       .push_consts_base = shader->const_state.push_consts.lo_dwords,
