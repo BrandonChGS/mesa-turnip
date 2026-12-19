@@ -609,11 +609,6 @@ struct fd_dev_info {
       /* Long indexed triangle-list draws can hang Adreno 830. */
       bool has_indexed_draw_split_quirk;
 
-      /* On a8xx sampling a cube map with a direction that has no defined
-       * face projection (NaN, the zero vector) may hang the GPU.
-       */
-      bool cube_coord_hang_quirk;
-
       /* Whether SP_PS_CNTL_1.WAVE_PAIR_MODE can dispatch FS wave pairs two
        * at a time (A8XX_WAVE_PAIR_ENABLE). The two pairs get registers
        * together.
