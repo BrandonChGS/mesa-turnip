@@ -649,7 +649,7 @@ u_gralloc_imapper5_stablec_create(void)
    gr->base.ops.get_front_rendering_usage = sc_get_front_rendering_usage;
    gr->base.ops.destroy = sc_destroy;
 
-   mesa_logi("Using IMapper v5 stable-C API via SP-HAL");
+   mesa_logi("u_gralloc: vendor IMapper 5 stable-C mapper loaded through SP-HAL");
 
    gr->fallback = u_gralloc_fallback_create();
 
