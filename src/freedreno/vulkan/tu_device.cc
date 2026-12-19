@@ -250,16 +250,6 @@ tu_subgroup_size(const struct tu_physical_device *device)
           (device->expose_double_threadsize ? 2 : 1);
 }
 
-/* Subgroups of half a wave are emulated on top of the hardware subgroup
- * operations.
- */
-static uint32_t
-tu_min_subgroup_size(const struct tu_physical_device *device)
-{
-   return device->info->threadsize_base /
-          (device->info->props.has_getfiberid ? 2 : 1);
-}
-
 /* tu_legacy_minprecision_compat: hide 16-bit float shader math and
  * descriptor buffers on A6XX/A7XX for games that need them unavailable.
  */
@@ -1321,10 +1311,9 @@ static void
 tu_get_physical_device_properties_1_3(struct tu_physical_device *pdevice,
                                       struct vk_properties *p)
 {
-   p->minSubgroupSize = tu_min_subgroup_size(pdevice);
+   p->minSubgroupSize = pdevice->info->threadsize_base;
    p->maxSubgroupSize = tu_subgroup_size(pdevice);
-   p->maxComputeWorkgroupSubgroups = pdevice->info->max_wg_waves *
-      pdevice->info->threadsize_base / p->minSubgroupSize;
+   p->maxComputeWorkgroupSubgroups = pdevice->info->max_wg_waves;
    /* Some D3D12 games refuse to start unless a subgroup size of 32 is in the
     * supported range. Advertise it; such requests still run at the base wave
     * size, see tu_shader_key_subgroup_size().
@@ -1332,11 +1321,12 @@ tu_get_physical_device_properties_1_3(struct tu_physical_device *pdevice,
    if (pdevice->instance->drirc.misc.advertise_wave32_compat)
       p->minSubgroupSize = MIN2(p->minSubgroupSize, 32);
    /* Only compute and fragment shaders can run with a doubled wave size, the
-    * geometry stages always run at threadsize_base.  So when we expose the
-    * doubled size we can't honor a required subgroup size in those stages.
+    * geometry stages always run at threadsize_base.  So when we expose more
+    * than one possible subgroup size we can't honor a required subgroup size
+    * in those stages.
     */
    p->requiredSubgroupSizeStages =
-      !pdevice->expose_double_threadsize
+      p->minSubgroupSize == p->maxSubgroupSize
          ? VK_SHADER_STAGE_ALL
          : (VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT);
    /* The compute path runs task and mesh shaders as compute shaders, so they
