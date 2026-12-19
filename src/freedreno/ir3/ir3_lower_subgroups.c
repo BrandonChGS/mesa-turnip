@@ -1122,22 +1122,17 @@ build_half_vote_eq(nir_builder *b, nir_intrinsic_instr *intr)
    return nir_ieq_imm(b, half_ballot(b, differs), 0);
 }
 
-struct half_subgroup_state {
-   bool single_half;
-   bool uniform_probe;
-};
-
 static bool
 lower_half_subgroup_intrinsic(nir_builder *b, nir_intrinsic_instr *intr,
                               void *data)
 {
-   const struct half_subgroup_state *state = data;
+   const bool *single_half = data;
 
    /* When the whole workgroup fits in the lower half, the upper half has no
     * invocations, so only the values that describe the subgroup itself
     * change.
     */
-   if (state->single_half) {
+   if (*single_half) {
       switch (intr->intrinsic) {
       case nir_intrinsic_load_subgroup_size:
       case nir_intrinsic_load_subgroup_invocation:
@@ -1224,9 +1219,7 @@ lower_half_subgroup_intrinsic(nir_builder *b, nir_intrinsic_instr *intr,
       res = build_half_scan(b, intr);
       break;
    case nir_intrinsic_shuffle:
-      res = state->uniform_probe
-               ? build_half_uniform_shuffle(b, intr->src[0].ssa, intr->src[1].ssa)
-               : build_half_shuffle(b, intr->src[0].ssa, intr->src[1].ssa);
+      res = build_half_uniform_shuffle(b, intr->src[0].ssa, intr->src[1].ssa);
       break;
    case nir_intrinsic_shuffle_up:
    case nir_intrinsic_shuffle_down:
@@ -1254,18 +1247,15 @@ lower_half_subgroup_intrinsic(nir_builder *b, nir_intrinsic_instr *intr,
 }
 
 bool
-ir3_nir_lower_half_subgroups(nir_shader *nir, bool uniform_probe)
+ir3_nir_lower_half_subgroups(nir_shader *nir)
 {
-   struct half_subgroup_state state = {
-      .single_half = nir->info.stage == MESA_SHADER_COMPUTE &&
-                     !nir->info.workgroup_size_variable &&
-                     nir_static_workgroup_size(nir) <= HALF_SUBGROUP_SIZE,
-      .uniform_probe = uniform_probe,
-   };
+   bool single_half = nir->info.stage == MESA_SHADER_COMPUTE &&
+                      !nir->info.workgroup_size_variable &&
+                      nir_static_workgroup_size(nir) <= HALF_SUBGROUP_SIZE;
 
    bool progress = nir_shader_intrinsics_pass(nir, lower_half_subgroup_intrinsic,
                                               nir_metadata_none,
-                                              &state);
+                                              &single_half);
 
    /* Subgroup intrinsics now refer to the whole wave. */
    nir->info.api_subgroup_size = 2 * HALF_SUBGROUP_SIZE;
