@@ -1221,12 +1221,54 @@ timestamp_to_fd(struct tu_device *device, uint32_t context_id, uint32_t timestam
    return fd;
 }
 
+/* After a GPU fault KGSL may invalidate the faulting draw context. It then
+ * writes the context's last queued timestamp as retired and flushes the
+ * context's events, so every timestamp of an invalidated context counts as
+ * signaled, while waits on it fail with EDEADLK (or ENOENT once it is
+ * detached) and fence creation on it fails.
+ */
+static bool
+kgsl_wait_error_is_invalidated_context(bool fault_recovery, int error)
+{
+   return fault_recovery && (error == EDEADLK || error == ENOENT);
+}
+
+/* Creates a sync_file for a timestamp of the given context. If that fails
+ * but the timestamp counts as signaled, typically because the context was
+ * invalidated, returns -1 with *signaled set. Otherwise returns -1 with
+ * errno set.
+ */
 static int
-kgsl_syncobj_ts_to_fd(const struct kgsl_syncobj *syncobj)
+kgsl_timestamp_to_fd(struct tu_queue *queue, uint32_t context_id,
+                     uint32_t timestamp, bool *signaled)
+{
+   *signaled = false;
+
+   int fd = timestamp_to_fd(queue->device, context_id, timestamp);
+   if (fd >= 0 || !queue->kgsl.fault_recovery)
+      return fd;
+
+   /* Find out why with a short wait, as 0 would mean an infinite one. */
+   const int error = errno;
+   struct kgsl_device_waittimestamp_ctxtid wait = {
+      .context_id = context_id,
+      .timestamp = timestamp,
+      .timeout = 1,
+   };
+   int ret = safe_ioctl(queue->device->fd, IOCTL_KGSL_DEVICE_WAITTIMESTAMP_CTXTID, &wait);
+   *signaled = ret == 0 || errno == EPROTO ||
+               kgsl_wait_error_is_invalidated_context(true, errno);
+
+   errno = error;
+   return -1;
+}
+
+static int
+kgsl_syncobj_ts_to_fd(const struct kgsl_syncobj *syncobj, bool *signaled)
 {
    assert(syncobj->state == KGSL_SYNCOBJ_STATE_TS);
-   return timestamp_to_fd(syncobj->queue->device, syncobj->context_id,
-                          syncobj->timestamp);
+   return kgsl_timestamp_to_fd(syncobj->queue, syncobj->context_id,
+                               syncobj->timestamp, signaled);
 }
 
 static bool
@@ -1340,6 +1382,9 @@ wait_timestamp_safe(struct tu_device *device, unsigned int context_id, unsigned 
        */
       if (error == EPROTO && fault_recovery)
          continue;
+
+      if (kgsl_wait_error_is_invalidated_context(fault_recovery, error))
+         return VK_SUCCESS;
 
       return kgsl_timestamp_error(device, context_id, timestamp, "wait", error);
    }
@@ -1480,9 +1525,11 @@ kgsl_syncobj_wait_any(struct tu_device* device, struct kgsl_syncobj **syncobjs, 
    if (convert_ts_to_fd) {
       kgsl_syncobj_foreach_state(syncobjs, KGSL_SYNCOBJ_STATE_TS) {
          struct pollfd *poll_fd = static_cast<struct pollfd *>(u_vector_add(&poll_fds));
-         poll_fd->fd = kgsl_syncobj_ts_to_fd(sync);
+         bool signaled;
+         poll_fd->fd = kgsl_syncobj_ts_to_fd(sync, &signaled);
          if (poll_fd->fd < 0) {
-            result = kgsl_sync_error(device, "timestamp fence creation", errno);
+            result = signaled ? VK_SUCCESS :
+               kgsl_sync_error(device, "timestamp fence creation", errno);
             goto finish;
          }
          owned_fds++;
@@ -1498,9 +1545,12 @@ kgsl_syncobj_wait_any(struct tu_device* device, struct kgsl_syncobj **syncobjs, 
 
       if (num_fds && first_ts) {
          struct pollfd *poll_fd = static_cast<struct pollfd *>(u_vector_add(&poll_fds));
-         poll_fd->fd = timestamp_to_fd(device, first_ts->context_id, lowest_timestamp);
+         bool signaled;
+         poll_fd->fd = kgsl_timestamp_to_fd(first_ts->queue, first_ts->context_id,
+                                            lowest_timestamp, &signaled);
          if (poll_fd->fd < 0) {
-            result = kgsl_sync_error(device, "timestamp fence creation", errno);
+            result = signaled ? VK_SUCCESS :
+               kgsl_sync_error(device, "timestamp fence creation", errno);
             goto finish;
          }
          owned_fds++;
@@ -1581,7 +1631,12 @@ kgsl_syncobj_export(struct tu_device *device, struct kgsl_syncobj *s, int *pFd)
    }
 
    case KGSL_SYNCOBJ_STATE_TS: {
-      int fd = kgsl_syncobj_ts_to_fd(s);
+      bool signaled;
+      int fd = kgsl_syncobj_ts_to_fd(s, &signaled);
+      if (fd < 0 && signaled) {
+         *pFd = -1;
+         return VK_SUCCESS;
+      }
       if (fd < 0)
          return kgsl_sync_error(device, "timestamp fence export", errno);
       *pFd = fd;
@@ -1645,9 +1700,18 @@ kgsl_syncobj_merge(struct tu_device *device,
          continue;
       }
 
+      bool signaled;
       if (ret.state == KGSL_SYNCOBJ_STATE_TS) {
          /* Contexts don't match or sync is an FD - convert aggregate `ret` to FD. */
-         int fd = kgsl_syncobj_ts_to_fd(&ret);
+         int fd = kgsl_syncobj_ts_to_fd(&ret, &signaled);
+         if (fd < 0 && signaled) {
+            /* Everything merged so far is signaled, start over from sync. */
+            kgsl_syncobj_init(&ret, true);
+            result = kgsl_syncobj_dup(device, sync, &ret);
+            if (result != VK_SUCCESS)
+               goto fail;
+            continue;
+         }
          if (fd < 0) {
             result = kgsl_sync_error(device, "timestamp fence creation", errno);
             goto fail;
@@ -1658,7 +1722,9 @@ kgsl_syncobj_merge(struct tu_device *device,
 
       int sync_fd = sync->fd;
       if (sync->state == KGSL_SYNCOBJ_STATE_TS) {
-         sync_fd = kgsl_syncobj_ts_to_fd(sync);
+         sync_fd = kgsl_syncobj_ts_to_fd(sync, &signaled);
+         if (sync_fd < 0 && signaled)
+            continue;
          if (sync_fd < 0) {
             result = kgsl_sync_error(device, "timestamp fence creation", errno);
             goto fail;
