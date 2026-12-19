@@ -13,6 +13,17 @@
 #include "tu_image.h"
 #include "tu_tracepoints.h"
 
+/* LRZ fast clear on A8XX is off unless TU_DEBUG=lrzfc: with it, games hit
+ * GPU faults on the Adreno 830 that do not occur with LRZ alone.
+ */
+static bool
+tu_lrz_fast_clear_enabled(const struct tu_device *device)
+{
+   if (TU_DEBUG(NOLRZFC))
+      return false;
+   return device->physical_device->info->chip < 8 || TU_DEBUG(LRZFC);
+}
+
 /* See lrz.rst for how HW works. Here are only the implementation notes.
  *
  * LRZ, Depth Test, and Stencil Test
@@ -289,7 +300,7 @@ tu_lrz_init_state(struct tu_cmd_buffer *cmd,
     * secondary cmdbufs and when reusing previous LRZ state.
     */
    cmd->state.lrz.fast_clear =
-      view->image->lrz_layout.lrz_fc_size > 0 && !TU_DEBUG(NOLRZFC);
+      view->image->lrz_layout.lrz_fc_size > 0 && tu_lrz_fast_clear_enabled(cmd->device);
 
    cmd->state.lrz.gpu_dir_tracking = has_gpu_tracking;
    cmd->state.lrz.reuse_previous_state = !clears_depth;
@@ -350,7 +361,7 @@ tu_lrz_init_secondary(struct tu_cmd_buffer *cmd,
     * the normal case and enable fast clear even if the depth image doesn't
     * support it.
     */
-   cmd->state.lrz.fast_clear = true;
+   cmd->state.lrz.fast_clear = tu_lrz_fast_clear_enabled(cmd->device);
 
    /* These are not used inside secondaries */
    cmd->state.lrz.image_view = NULL;
@@ -1075,7 +1086,7 @@ tu_lrz_clear_depth_image(struct tu_cmd_buffer *cmd,
 
    bool fast_clear = image->lrz_layout.lrz_fc_size &&
                      tu_lrzfc_depth_supported<CHIP>(pDepthStencil->depth) &&
-                     !TU_DEBUG(NOLRZFC);
+                     tu_lrz_fast_clear_enabled(cmd->device);
 
    tu6_emit_lrz_buffer<CHIP>(&cmd->cs, image);
 
