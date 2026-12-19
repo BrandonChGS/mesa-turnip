@@ -163,9 +163,22 @@ kgsl_timeline_query_ioctl(int fd,
    return ret;
 }
 
+/* Fault recovery is limited to A6XX and A8XX with the default syncobj sync
+ * implementation. With KGSL timelines a fault still loses the device.
+ */
+static bool
+kgsl_fault_recovery_supported(struct tu_device *dev)
+{
+   const struct tu_physical_device *pdev = dev->physical_device;
+   return pdev->kgsl_sync_impl_type == TU_KGSL_SYNC_IMPL_TYPE_SYNCOBJ &&
+          (pdev->info->chip == A6XX || pdev->info->chip == A8XX);
+}
+
 static int
 kgsl_submitqueue_new(struct tu_device *dev, struct tu_queue *queue)
 {
+   queue->kgsl.fault_recovery = kgsl_fault_recovery_supported(dev);
+
    int ret = kgsl_drawctxt_create_ioctl(dev->physical_device->local_fd, &queue->msm_queue_id);
    if (ret)
       goto fail;
@@ -1300,7 +1313,8 @@ kgsl_poll_timestamp(struct tu_device *device, unsigned int context_id, unsigned 
  * which could lead to waiting substantially longer than requested
  */
 static VkResult
-wait_timestamp_safe(struct tu_device *device, unsigned int context_id, unsigned int timestamp, uint64_t abs_timeout_ns)
+wait_timestamp_safe(struct tu_device *device, unsigned int context_id, unsigned int timestamp, uint64_t abs_timeout_ns,
+                    bool fault_recovery)
 {
    struct kgsl_device_waittimestamp_ctxtid wait = {
       .context_id = context_id,
@@ -1318,8 +1332,16 @@ wait_timestamp_safe(struct tu_device *device, unsigned int context_id, unsigned 
          return VK_SUCCESS;
 
       const int error = errno;
-      if (error != EINTR && error != EAGAIN)
-         return kgsl_timestamp_error(device, context_id, timestamp, "wait", error);
+      if (error == EINTR || error == EAGAIN)
+         continue;
+
+      /* EPROTO is only returned instead of success, to report that the
+       * context faulted since the last check. Wait again to re-check.
+       */
+      if (error == EPROTO && fault_recovery)
+         continue;
+
+      return kgsl_timestamp_error(device, context_id, timestamp, "wait", error);
    }
 }
 
@@ -1329,7 +1351,8 @@ kgsl_queue_wait_fence(struct tu_queue *queue, uint32_t fence,
 {
    uint64_t abs_timeout_ns = os_time_get_absolute_timeout(timeout_ns);
 
-   return wait_timestamp_safe(queue->device, queue->msm_queue_id, fence, abs_timeout_ns);
+   return wait_timestamp_safe(queue->device, queue->msm_queue_id, fence, abs_timeout_ns,
+                              queue->kgsl.fault_recovery);
 }
 
 static VkResult
@@ -1379,7 +1402,8 @@ kgsl_syncobj_wait(struct tu_device *device,
       return VK_TIMEOUT;
 
    case KGSL_SYNCOBJ_STATE_TS: {
-      return wait_timestamp_safe(device, s->context_id, s->timestamp, abs_timeout_ns);
+      return wait_timestamp_safe(device, s->context_id, s->timestamp, abs_timeout_ns,
+                                 s->queue->kgsl.fault_recovery);
    }
 
    case KGSL_SYNCOBJ_STATE_FD: {
@@ -1493,7 +1517,8 @@ kgsl_syncobj_wait_any(struct tu_device* device, struct kgsl_syncobj **syncobjs, 
    }
 
    if (!use_poll) {
-      result = wait_timestamp_safe(device, first_ts->context_id, lowest_timestamp, MIN2(abs_timeout_ns, INT64_MAX));
+      result = wait_timestamp_safe(device, first_ts->context_id, lowest_timestamp, MIN2(abs_timeout_ns, INT64_MAX),
+                                   first_ts->queue->kgsl.fault_recovery);
    } else {
       int ret, i;
 
@@ -2449,6 +2474,27 @@ kgsl_profiling_end_perfetto_submit(struct kgsl_profiling *profiling,
 }
 #endif
 
+/* A submit that fails with EPROTO was queued: the error only reports that the
+ * context faulted since the last check. The kernel does not copy the
+ * timestamp back on error, so read the last queued one instead, which is
+ * ours as submits on a context are serialized by submit_mutex.
+ */
+static int
+kgsl_submit_eproto_timestamp(struct tu_queue *queue, uint32_t *timestamp)
+{
+   struct kgsl_cmdstream_readtimestamp_ctxtid read = {
+      .context_id = queue->msm_queue_id,
+      .type = KGSL_TIMESTAMP_QUEUED,
+   };
+
+   if (safe_ioctl(queue->device->fd, IOCTL_KGSL_CMDSTREAM_READTIMESTAMP_CTXTID, &read))
+      return errno;
+
+   mesa_logw("kgsl: draw context %u reported a GPU fault", queue->msm_queue_id);
+   *timestamp = read.timestamp;
+   return 0;
+}
+
 static VkResult
 kgsl_queue_submit_syncobj(struct tu_queue *queue, void *_submit,
                           struct vk_sync_wait *waits, uint32_t wait_count,
@@ -2631,9 +2677,13 @@ kgsl_queue_submit_syncobj(struct tu_queue *queue, void *_submit,
       ret = safe_ioctl(queue->device->physical_device->local_fd,
                        IOCTL_KGSL_GPU_COMMAND, &req);
 
-      const int error = errno;
+      int error = ret ? errno : 0;
       /* EPROTO - Device faulted since the last check. */
       profiling_submitted = profiling.cmd_obj.size && (ret == 0 || error == EPROTO);
+      if (ret && error == EPROTO && queue->kgsl.fault_recovery) {
+         error = kgsl_submit_eproto_timestamp(queue, &req.timestamp);
+         ret = error ? -1 : 0;
+      }
       if (ret) {
          kgsl_syncobj_destroy(&wait_sync);
          result = vk_device_set_lost(&queue->device->vk, "submit failed: %s\n", strerror(error));
@@ -2670,8 +2720,13 @@ kgsl_queue_submit_syncobj(struct tu_queue *queue, void *_submit,
          ret = safe_ioctl(queue->device->physical_device->local_fd,
                           IOCTL_KGSL_GPU_AUX_COMMAND, &req);
 
+         int error = ret ? errno : 0;
+         if (ret && error == EPROTO && queue->kgsl.fault_recovery) {
+            error = kgsl_submit_eproto_timestamp(queue, &req.timestamp);
+            ret = error ? -1 : 0;
+         }
+
          if (ret) {
-            const int error = errno;
             kgsl_syncobj_destroy(&wait_sync);
             result = vk_device_set_lost(&queue->device->vk, "bind submit failed: %s\n", strerror(error));
             goto fail_submit;

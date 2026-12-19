@@ -39,6 +39,11 @@ struct tu_queue
 
    struct {
       uint32_t aux_queue_id;
+
+      /* Faults are handled without losing the device: EPROTO is treated as
+       * a notification and waits on an invalidated draw context complete.
+       */
+      bool fault_recovery;
    } kgsl;
 };
 VK_DEFINE_HANDLE_CASTS(tu_queue, vk.base, VkQueue, VK_OBJECT_TYPE_QUEUE)
