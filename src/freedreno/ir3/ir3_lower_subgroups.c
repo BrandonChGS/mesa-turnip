@@ -1149,12 +1149,18 @@ lower_half_subgroup_intrinsic(nir_builder *b, nir_intrinsic_instr *intr,
       res = to_ballot_type(b, build_half_mask(b, intr->intrinsic), &intr->def);
       break;
    case nir_intrinsic_ballot:
-   case nir_intrinsic_ballot_relaxed:
       res = to_ballot_type(b, half_ballot(b, intr->src[0].ssa), &intr->def);
       break;
    case nir_intrinsic_inverse_ballot:
       res = nir_test_mask(b, nir_ushr(b, from_ballot_type(b, intr->src[0].ssa),
                                       half_invocation(b)), 1);
+      break;
+   case nir_intrinsic_ballot_bitfield_extract:
+      res = nir_test_mask(b, nir_ushr(b, from_ballot_type(b, intr->src[0].ssa),
+                                      intr->src[1].ssa), 1);
+      break;
+   case nir_intrinsic_ballot_bit_count_reduce:
+      res = nir_bit_count(b, from_ballot_type(b, intr->src[0].ssa));
       break;
    case nir_intrinsic_ballot_bit_count_inclusive:
    case nir_intrinsic_ballot_bit_count_exclusive: {
@@ -1166,6 +1172,12 @@ lower_half_subgroup_intrinsic(nir_builder *b, nir_intrinsic_instr *intr,
                                       build_half_mask(b, mask)));
       break;
    }
+   case nir_intrinsic_ballot_find_lsb:
+      res = nir_find_lsb(b, from_ballot_type(b, intr->src[0].ssa));
+      break;
+   case nir_intrinsic_ballot_find_msb:
+      res = nir_ufind_msb(b, from_ballot_type(b, intr->src[0].ssa));
+      break;
    case nir_intrinsic_vote_any:
       res = nir_ine_imm(b, half_ballot(b, intr->src[0].ssa), 0);
       break;
@@ -1175,9 +1187,6 @@ lower_half_subgroup_intrinsic(nir_builder *b, nir_intrinsic_instr *intr,
    case nir_intrinsic_vote_ieq:
    case nir_intrinsic_vote_feq:
       res = build_half_vote_eq(b, intr);
-      break;
-   case nir_intrinsic_first_invocation:
-      res = nir_find_lsb(b, half_ballot(b, nir_imm_true(b)));
       break;
    case nir_intrinsic_elect:
       res = nir_ieq(b, half_invocation(b),
@@ -1210,10 +1219,7 @@ lower_half_subgroup_intrinsic(nir_builder *b, nir_intrinsic_instr *intr,
       return true;
    }
    default:
-      /* Quad operations never leave the half. Ballot values are left to the
-       * whole-wave lowering: those built by the ballots above only have bits
-       * set in their first 32 bits.
-       */
+      /* Quad operations never leave the half. */
       return false;
    }
 
