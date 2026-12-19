@@ -663,7 +663,7 @@ any changes even if the folder is recreated.
 
 Additionally, not all ``TU_DEBUG`` options can be toggled at runtime, the following
 are supported at the moment: ``nir``, ``nobin``, ``sysmem``, ``gmem``, ``forcebin``,
-``layout``, ``nolrz``, ``nolrzfc``, ``lrzfc``, ``perf``, ``flushall``, ``syncdraw``,
+``layout``, ``nolrz``, ``nolrzfc``, ``perf``, ``flushall``, ``syncdraw``,
 ``rast_order``, ``unaligned_store``, ``log_skip_gmem_ops``, ``3d_load``, ``fdm``,
 ``noconcurrentresolves``, ``noconcurrentunresolves``, ``nobinmerging``.
 
