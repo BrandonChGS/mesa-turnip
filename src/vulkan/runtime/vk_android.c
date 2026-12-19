@@ -1345,18 +1345,8 @@ vk_android_get_ahb_image_properties(
 
    ahb_usage_props =
       vk_find_struct(props->pNext, ANDROID_HARDWARE_BUFFER_USAGE_ANDROID);
-   if (ahb_usage_props) {
-      /* Only allocation queries chain this struct; import validation keeps
-       * the plain requirement so it still accepts uncompressed buffers.
-       * Gralloc cannot hand out a CPU-mappable compressed buffer.
-       */
-      uint64_t alloc_usage = ahb_usage;
-      if (!(alloc_usage & (AHARDWAREBUFFER_USAGE_CPU_READ_MASK |
-                           AHARDWAREBUFFER_USAGE_CPU_WRITE_MASK)))
-         alloc_usage |= pdevice->ahb_vendor_usage_compressed;
-
-      ahb_usage_props->androidHardwareBufferUsage = alloc_usage;
-   }
+   if (ahb_usage_props)
+      ahb_usage_props->androidHardwareBufferUsage = ahb_usage;
 
    return VK_SUCCESS;
 }
