@@ -165,7 +165,7 @@ def declare_options():
           "Use a primitive allocation threshold of 0xf instead of 0x7 on A8XX",
           c_name="a8xx_prim_alloc_threshold"),
         B("tu_sanitize_cube_coords", False,
-          "On A8XX, replace cube map sampling directions that are infinite, NaN or zero with +Z, for games that hang the GPU with them",
+          "Replace cube map sampling directions that have no defined face (currently has no effect)",
           c_name="sanitize_cube_coords"),
         B("tu_hw_vs_draw_params", False,
           "On GPUs that support it, read the draw ID, base vertex and base instance in the VS from hardware, which turns every direct draw into an indirect one",

@@ -65,8 +65,8 @@ struct ir3_compiler_options {
     */
    bool shuffle_uniform_probe;
 
-   /* Replace cube map directions without a defined face projection on GPUs
-    * with cube_coord_hang_quirk.
+   /* Replace cube map directions without a defined face projection.
+    * Currently has no effect.
     */
    bool sanitize_cube_coords;
 };
