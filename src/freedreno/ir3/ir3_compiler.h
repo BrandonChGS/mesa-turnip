@@ -321,6 +321,7 @@ enum ir3_shader_debug {
    IR3_DBG_RAMSGS = BITFIELD_BIT(23),
    IR3_DBG_NOALIASTEX = BITFIELD_BIT(24),
    IR3_DBG_NOALIASRT = BITFIELD_BIT(25),
+   IR3_DBG_RASTATS = BITFIELD_BIT(26),
 };
 
 extern enum ir3_shader_debug ir3_shader_debug;
@@ -376,7 +377,8 @@ ir3_shader_debug_hash_key()
       ~(IR3_DBG_SHADER_VS | IR3_DBG_SHADER_TCS | IR3_DBG_SHADER_TES |
         IR3_DBG_SHADER_GS | IR3_DBG_SHADER_FS | IR3_DBG_SHADER_CS |
         IR3_DBG_DISASM | IR3_DBG_OPTMSGS | IR3_DBG_NOCACHE |
-        IR3_DBG_SHADER_INTERNAL | IR3_DBG_SCHEDMSGS | IR3_DBG_RAMSGS));
+        IR3_DBG_SHADER_INTERNAL | IR3_DBG_SCHEDMSGS | IR3_DBG_RAMSGS |
+        IR3_DBG_RASTATS));
 }
 
 /* Returns a pointer to internal static tmp buffer. */

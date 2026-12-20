@@ -2795,6 +2795,10 @@ ir3_ra_get_reg_file_limits(struct ir3_shader_variant *v)
 int
 ir3_ra(struct ir3_shader_variant *v)
 {
+   const bool stats_enabled = ir3_shader_debug & IR3_DBG_RASTATS;
+   const char *shader_name =
+      (v->name && v->name[0]) ? v->name : "unnamed";
+
    ir3_calc_dominance(v->ir);
 
    /* Predicate RA needs dominance. */
@@ -2878,6 +2882,7 @@ ir3_ra(struct ir3_shader_variant *v)
    d("\thalf: %u", limit_pressure.half);
    d("\tshared: %u", limit_pressure.shared);
 
+   struct ir3_pressure pressure_before_spill = max_pressure;
    bool spilled = false;
    if (max_pressure.full > limit_pressure.full ||
        max_pressure.half > limit_pressure.half) {
@@ -2886,6 +2891,21 @@ ir3_ra(struct ir3_shader_variant *v)
       calc_min_limit_pressure(v, live, &min_pressure);
       if (limit_pressure.full < min_pressure.full ||
           limit_pressure.half < min_pressure.half) {
+         if (stats_enabled) {
+            mesa_logi("IR3-RASTATS: result=failed shader=%s stage=%s "
+                      "pressure(full=%u,half=%u,shared=%u,shared_half=%u) "
+                      "limits(full=%u,half=%u,shared=%u,shared_half=%u) "
+                      "minimum(full=%u,half=%u)",
+                      shader_name, ir3_shader_stage(v),
+                      pressure_before_spill.full,
+                      pressure_before_spill.half,
+                      pressure_before_spill.shared,
+                      pressure_before_spill.shared_half,
+                      limit_pressure.full, limit_pressure.half,
+                      limit_pressure.shared, limit_pressure.shared_half,
+                      min_pressure.full, min_pressure.half);
+         }
+
          mesa_loge("Shader (%s) needs more registers than its register "
                    "limit allows.", v->name);
          goto fail;
@@ -2964,6 +2984,25 @@ ir3_ra(struct ir3_shader_variant *v)
    }
 
    ir3_lower_copies(v);
+
+   if (stats_enabled) {
+      mesa_logi("IR3-RASTATS: result=ok shader=%s stage=%s "
+                "pressure_before(full=%u,half=%u,shared=%u,shared_half=%u) "
+                "limits(full=%u,half=%u,shared=%u,shared_half=%u) "
+                "pressure_after(full=%u,half=%u,shared=%u,shared_half=%u) "
+                "spilled=%s regfile_allocated(full=%u,half=%u,shared=%u)",
+                shader_name, ir3_shader_stage(v),
+                pressure_before_spill.full,
+                pressure_before_spill.half,
+                pressure_before_spill.shared,
+                pressure_before_spill.shared_half,
+                limit_pressure.full, limit_pressure.half,
+                limit_pressure.shared, limit_pressure.shared_half,
+                max_pressure.full, max_pressure.half,
+                max_pressure.shared, max_pressure.shared_half,
+                spilled ? "yes" : "no",
+                ctx->full.size, ctx->half.size, ctx->shared.size);
+   }
 
    ir3_debug_print(v->ir, "AFTER: ir3_lower_copies");
 
